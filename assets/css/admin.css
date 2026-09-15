@@ -1,0 +1,968 @@
+/**
+ * SureAsShip WooCommerce Admin Styles
+ */
+
+/* Meta Box Styles */
+.sureasship-meta-box {
+    padding: 10px 0;
+}
+
+.sureasship-meta-box p {
+    margin: 8px 0;
+}
+
+.sureasship-meta-box p strong {
+    display: inline-block;
+    min-width: 70px;
+}
+
+.sureasship-info {
+    color: #666;
+    font-size: 12px;
+}
+
+.sureasship-status {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.sureasship-status.booked {
+    background: #d4edda;
+    color: #155724;
+}
+
+.sureasship-status.pending {
+    background: #fff3cd;
+    color: #856404;
+}
+
+.sureasship-status.failed {
+    background: #f8d7da;
+    color: #721c24;
+}
+
+.sureasship-actions {
+    margin-top: 15px;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.sureasship-actions .button {
+    flex: 1;
+    text-align: center;
+}
+
+.sureasship-not-used {
+    color: #666;
+    font-style: italic;
+}
+
+/* Settings Page */
+.sureasship-connection-result {
+    display: inline-block;
+    margin-left: 10px;
+    padding: 4px 10px;
+    border-radius: 3px;
+    font-size: 13px;
+}
+
+.sureasship-connection-result.success {
+    background: #d4edda;
+    color: #155724;
+}
+
+.sureasship-connection-result.error {
+    background: #f8d7da;
+    color: #721c24;
+}
+
+.sureasship-connection-warning {
+    display: block;
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: #fff3cd;
+    border: 1px solid #ffc107;
+    border-left: 4px solid #ffc107;
+    border-radius: 3px;
+    color: #856404;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.sureasship-connection-warning a {
+    color: #533f03;
+    font-weight: 600;
+}
+
+/* Spinner */
+.sureasship-spinner {
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    border: 2px solid #f3f3f3;
+    border-top: 2px solid #0073aa;
+    border-radius: 50%;
+    animation: sureasship-spin 1s linear infinite;
+    vertical-align: middle;
+    margin-right: 8px;
+}
+
+@keyframes sureasship-spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+/* Loading state */
+.sureasship-loading {
+    opacity: 0.6;
+    pointer-events: none;
+}
+
+/* Order list column */
+.column-sureasship_status {
+    width: 100px;
+}
+
+/* Tracking info in order emails */
+.sureasship-tracking-email {
+    margin: 20px 0;
+    padding: 15px;
+    background: #f8f9fa;
+    border-left: 4px solid #0073aa;
+}
+
+.sureasship-tracking-email h3 {
+    margin: 0 0 10px 0;
+    font-size: 14px;
+}
+
+.sureasship-tracking-email p {
+    margin: 5px 0;
+}
+
+/* Settings sections */
+#woocommerce_sureasship_api_settings,
+#woocommerce_sureasship_origin_settings,
+#woocommerce_sureasship_rate_settings,
+#woocommerce_sureasship_packing_settings,
+#woocommerce_sureasship_booking_settings,
+#woocommerce_sureasship_fallback_settings {
+    background: #f8f9fa;
+    padding: 10px 15px;
+    margin: 20px 0 10px;
+    border-left: 4px solid #0073aa;
+}
+
+/* ==================== */
+/* Quote Modal Styles   */
+/* ==================== */
+
+.sureasship-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 100000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sureasship-modal-content {
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+    max-width: 500px;
+    width: 90%;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+}
+
+.sureasship-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 15px 20px;
+    border-bottom: 1px solid #ddd;
+}
+
+.sureasship-modal-header h2 {
+    margin: 0;
+    font-size: 18px;
+    color: #1d2327;
+}
+
+.sureasship-modal-close {
+    background: none;
+    border: none;
+    font-size: 28px;
+    line-height: 1;
+    color: #666;
+    cursor: pointer;
+    padding: 0;
+    width: 30px;
+    height: 30px;
+}
+
+.sureasship-modal-close:hover {
+    color: #d63638;
+}
+
+.sureasship-modal-body {
+    padding: 20px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+.sureasship-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 15px 20px;
+    border-top: 1px solid #ddd;
+    background: #f6f7f7;
+    border-radius: 0 0 8px 8px;
+}
+
+/* Loading State in Modal */
+.sureasship-loading-state {
+    text-align: center;
+    padding: 40px 20px;
+}
+
+.sureasship-loading-state .sureasship-spinner {
+    width: 32px;
+    height: 32px;
+    border-width: 3px;
+    margin-bottom: 15px;
+}
+
+.sureasship-loading-state p {
+    color: #666;
+    margin: 0;
+}
+
+/* Error State in Modal */
+.sureasship-error-state {
+    text-align: center;
+    padding: 20px;
+}
+
+.sureasship-error-message {
+    color: #d63638;
+    background: #f8d7da;
+    padding: 15px;
+    border-radius: 4px;
+}
+
+/* Package Info */
+.sureasship-package-info {
+    margin-bottom: 20px;
+    padding: 12px 15px;
+    background: #f0f6fc;
+    border-radius: 4px;
+    border-left: 3px solid #0073aa;
+}
+
+.sureasship-package-info h4 {
+    margin: 0 0 5px 0;
+    font-size: 13px;
+    color: #0073aa;
+}
+
+.sureasship-package-summary {
+    margin: 0;
+    color: #1d2327;
+    font-weight: 500;
+}
+
+/* Rates List */
+.sureasship-rates-list h4 {
+    margin: 0 0 12px 0;
+    font-size: 13px;
+    color: #1d2327;
+}
+
+.sureasship-rates {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sureasship-rate-option {
+    display: flex;
+    align-items: center;
+    padding: 12px 15px;
+    background: #fff;
+    border: 2px solid #ddd;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.sureasship-rate-option:hover {
+    border-color: #0073aa;
+    background: #f0f6fc;
+}
+
+.sureasship-rate-option.selected {
+    border-color: #0073aa;
+    background: #f0f6fc;
+}
+
+.sureasship-rate-option input[type="radio"] {
+    margin-right: 12px;
+    width: 18px;
+    height: 18px;
+}
+
+.sureasship-rate-details {
+    flex: 1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.sureasship-rate-service {
+    font-weight: 500;
+    color: #1d2327;
+}
+
+.sureasship-rate-price {
+    font-weight: 600;
+    color: #0073aa;
+    font-size: 15px;
+}
+
+.sureasship-no-rates {
+    color: #666;
+    font-style: italic;
+    text-align: center;
+    padding: 20px;
+}
+
+/* ==================== */
+/* Box Management UI    */
+/* ==================== */
+
+.sureasship-box-sizes-field {
+    max-width: 800px;
+}
+
+.sureasship-boxes-wrapper {
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    padding: 15px;
+}
+
+.sureasship-boxes-table {
+    margin: 0;
+    border: 1px solid #e1e1e1;
+}
+
+.sureasship-boxes-table thead th {
+    background: #f6f7f7;
+    padding: 10px 8px;
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    color: #50575e;
+    border-bottom: 1px solid #e1e1e1;
+}
+
+.sureasship-boxes-table thead th.check-column {
+    width: 35px;
+    padding: 10px;
+}
+
+.sureasship-boxes-table thead th.actions {
+    width: 50px;
+    text-align: center;
+}
+
+.sureasship-boxes-table tbody tr {
+    border-bottom: 1px solid #f0f0f0;
+}
+
+.sureasship-boxes-table tbody tr:last-child {
+    border-bottom: none;
+}
+
+.sureasship-boxes-table tbody tr:hover {
+    background: #f9f9f9;
+}
+
+.sureasship-boxes-table tbody tr.is-default {
+    background: #f0f6fc;
+}
+
+.sureasship-boxes-table tbody td {
+    padding: 8px;
+    vertical-align: middle;
+}
+
+.sureasship-boxes-table tbody td.check-column {
+    padding: 8px 10px;
+}
+
+.sureasship-boxes-table tbody td input[type="text"],
+.sureasship-boxes-table tbody td input[type="number"] {
+    width: 100%;
+    max-width: 100%;
+}
+
+.sureasship-boxes-table tbody td input[type="number"].small-text {
+    width: 70px;
+}
+
+.sureasship-boxes-table tbody td.actions {
+    text-align: center;
+}
+
+.sureasship-delete-box {
+    color: #a00;
+    text-decoration: none;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sureasship-delete-box:hover {
+    color: #dc3232;
+}
+
+.sureasship-delete-box .dashicons {
+    font-size: 18px;
+    width: 18px;
+    height: 18px;
+}
+
+.sureasship-boxes-actions {
+    margin-top: 15px;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.sureasship-boxes-actions .button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.sureasship-box-sizes-field .description {
+    margin-top: 10px;
+    color: #666;
+    font-style: italic;
+}
+
+/* Box row highlight on add */
+.sureasship-box-row.highlight {
+    animation: sureasship-highlight 1s ease;
+}
+
+@keyframes sureasship-highlight {
+    0% { background: #fff9c4; }
+    100% { background: transparent; }
+}
+
+/* ==================== */
+/* Origin Locations UI  */
+/* ==================== */
+
+.sureasship-origin-locations-field {
+    max-width: 700px;
+}
+
+.sureasship-origins-wrapper {
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    padding: 15px;
+}
+
+.sureasship-origins-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.sureasship-origin-card {
+    border: 1px solid #e1e1e1;
+    border-radius: 4px;
+    background: #fff;
+    overflow: hidden;
+}
+
+.sureasship-origin-card.is-default {
+    border-color: #0073aa;
+    border-width: 2px;
+}
+
+.sureasship-origin-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 15px;
+    background: #f9f9f9;
+    cursor: pointer;
+}
+
+.sureasship-origin-card.is-default .sureasship-origin-header {
+    background: #f0f6fc;
+}
+
+.sureasship-origin-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 500;
+}
+
+.sureasship-default-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    background: #0073aa;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    border-radius: 3px;
+}
+
+.sureasship-origin-name {
+    color: #1d2327;
+}
+
+.sureasship-origin-actions {
+    display: flex;
+    gap: 5px;
+}
+
+.sureasship-origin-actions .button-link {
+    color: #666;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+}
+
+.sureasship-origin-actions .button-link:hover {
+    color: #0073aa;
+}
+
+.sureasship-delete-origin:hover {
+    color: #dc3232 !important;
+}
+
+.sureasship-origin-body {
+    padding: 15px;
+    border-top: 1px solid #e1e1e1;
+}
+
+.sureasship-origin-body .form-field {
+    margin-bottom: 12px;
+}
+
+.sureasship-origin-body .form-field:last-child {
+    margin-bottom: 0;
+}
+
+.sureasship-origin-body label {
+    display: block;
+    margin-bottom: 4px;
+    font-weight: 500;
+    font-size: 12px;
+    color: #1d2327;
+}
+
+.sureasship-origin-body input[type="text"],
+.sureasship-origin-body select {
+    width: 100%;
+}
+
+.sureasship-origin-body .form-field-row {
+    display: flex;
+    gap: 15px;
+}
+
+.sureasship-origin-body .form-field-row .form-field {
+    flex: 1;
+}
+
+.sureasship-origins-actions {
+    margin-top: 15px;
+    display: flex;
+    gap: 10px;
+}
+
+/* Origin selector on order page */
+.sureasship-origin-selector {
+    margin: 10px 0;
+}
+
+.sureasship-origin-selector label {
+    display: block;
+    margin-bottom: 5px;
+}
+
+.sureasship-origin-select {
+    width: 100%;
+}
+
+/* ==================== */
+/* Multi-Package List   */
+/* ==================== */
+
+.sureasship-packages-list {
+    margin: 15px 0;
+    border: 1px solid #e1e1e1;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.sureasship-package-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid #f0f0f0;
+    background: #fff;
+    flex-wrap: wrap;
+}
+
+.sureasship-package-item:last-child {
+    border-bottom: none;
+}
+
+.sureasship-package-item:nth-child(even) {
+    background: #fafafa;
+}
+
+.sureasship-package-header {
+    flex: 0 0 auto;
+    min-width: 100px;
+}
+
+.sureasship-package-header strong {
+    font-size: 12px;
+    text-transform: uppercase;
+    color: #1d2327;
+}
+
+.sureasship-box-name {
+    font-size: 11px;
+    color: #666;
+    font-weight: normal;
+    display: block;
+}
+
+.sureasship-package-details {
+    flex: 1;
+    display: flex;
+    gap: 15px;
+    font-size: 12px;
+    color: #666;
+}
+
+.sureasship-dims,
+.sureasship-weight {
+    display: inline-flex;
+    align-items: center;
+}
+
+.sureasship-tracking-info {
+    flex: 0 0 auto;
+}
+
+.sureasship-tracking-link {
+    font-family: monospace;
+    font-size: 12px;
+    color: #0073aa;
+    text-decoration: none;
+}
+
+.sureasship-tracking-link:hover {
+    text-decoration: underline;
+}
+
+.sureasship-download-label {
+    flex: 0 0 auto;
+}
+
+.sureasship-package-actions {
+    display: flex;
+    gap: 5px;
+    flex: 0 0 auto;
+}
+
+.sureasship-package-actions .button-small {
+    padding: 2px 8px;
+    font-size: 11px;
+    min-height: 24px;
+    line-height: 1.5;
+}
+
+.sureasship-qr-code {
+    background: #f0f0f0;
+    border-color: #7e8993;
+    color: #32373c;
+}
+
+.sureasship-qr-code:hover {
+    background: #e5e5e5;
+    border-color: #6c7781;
+    color: #1e1e1e;
+}
+
+/* Single package display (no header) */
+.sureasship-packages-list .sureasship-package-item:only-child .sureasship-package-header {
+    display: none;
+}
+
+/* ==================== */
+/* Price Breakdown      */
+/* ==================== */
+
+.sureasship-breakdown-section {
+    margin: 12px 0;
+    padding-top: 8px;
+    border-top: 1px dashed #ddd;
+}
+
+.sureasship-toggle-breakdown {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #0073aa;
+    text-decoration: none;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.sureasship-toggle-breakdown:hover {
+    color: #005a87;
+    text-decoration: underline;
+}
+
+.sureasship-toggle-breakdown .dashicons {
+    font-size: 14px;
+    width: 14px;
+    height: 14px;
+    transition: transform 0.2s ease;
+}
+
+.sureasship-breakdown-details {
+    margin-top: 10px;
+    background: #f9f9f9;
+    border-radius: 4px;
+    padding: 10px;
+}
+
+.sureasship-breakdown-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.sureasship-breakdown-table tbody tr {
+    border-bottom: 1px solid #eee;
+}
+
+.sureasship-breakdown-table tbody tr:last-child {
+    border-bottom: none;
+}
+
+.sureasship-breakdown-table td {
+    padding: 6px 4px;
+    vertical-align: middle;
+}
+
+.sureasship-breakdown-table td.amount {
+    text-align: right;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+    white-space: nowrap;
+}
+
+.sureasship-breakdown-table tr.discount td {
+    color: #0a6c0a;
+}
+
+.sureasship-breakdown-table tr.tax td {
+    color: #666;
+    font-size: 11px;
+}
+
+.sureasship-breakdown-table tfoot {
+    border-top: 2px solid #ddd;
+}
+
+.sureasship-breakdown-table tfoot tr.total td {
+    padding-top: 8px;
+    font-size: 13px;
+}
+
+.sureasship-breakdown-table tfoot .amount {
+    color: #0073aa;
+}
+
+/* ==================== */
+/* Responsive           */
+/* ==================== */
+
+@media screen and (max-width: 782px) {
+    .sureasship-actions {
+        flex-direction: column;
+    }
+
+    .sureasship-actions .button {
+        width: 100%;
+    }
+
+    .sureasship-modal-content {
+        width: 95%;
+        max-height: 90vh;
+    }
+
+    .sureasship-rate-details {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+    }
+
+    .sureasship-rate-price {
+        font-size: 14px;
+    }
+
+    /* Box management responsive */
+    .sureasship-boxes-table {
+        display: block;
+        overflow-x: auto;
+    }
+
+    .sureasship-boxes-table thead th,
+    .sureasship-boxes-table tbody td {
+        white-space: nowrap;
+    }
+
+    /* Multi-package responsive */
+    .sureasship-package-item {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .sureasship-package-details {
+        flex-direction: column;
+        gap: 5px;
+    }
+}
+
+/* ==========================================================================
+   2.0: classes that replace former inline styles
+   ========================================================================== */
+
+.sureasship-hidden {
+    display: none !important;
+}
+
+.sureasship-product-customs-heading {
+    margin-top: 20px;
+}
+
+.sureasship-customs-docs {
+    margin-top: 12px;
+    padding: 8px;
+    background: #fffbe6;
+    border-left: 3px solid #b45309;
+}
+
+.sureasship-customs-docs-title {
+    margin: 0 0 6px;
+}
+
+.sureasship-customs-doc {
+    margin: 2px 0;
+}
+
+.sureasship-returns-section {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #dcdcde;
+}
+
+.sureasship-returns-title {
+    display: block;
+    margin-bottom: 8px;
+}
+
+.sureasship-returns-list {
+    margin-bottom: 10px;
+}
+
+.sureasship-return-item {
+    background: #f6f7f7;
+    padding: 8px;
+    margin-bottom: 6px;
+    border-radius: 3px;
+    font-size: 12px;
+}
+
+.sureasship-return-type {
+    color: #50575e;
+    margin-left: 6px;
+}
+
+.sureasship-return-tracking {
+    color: #50575e;
+    margin-top: 3px;
+}
+
+.sureasship-return-actions {
+    margin-top: 6px;
+}
+
+.sureasship-origin-warning {
+    color: #b32d2e;
+    margin: 8px 0;
+    font-size: 12px;
+}
+
+.sureasship-toggle-key {
+    margin-left: 8px;
+    vertical-align: middle;
+}
+
+.sureasship-get-quote.button-link {
+    display: block;
+    margin-top: 8px;
+}
+
+.sureasship-rates-list {
+    border: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.sureasship-rates-list legend {
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.sureasship-rate-option label {
+    cursor: pointer;
+    flex: 1;
+}
+
+.sureasship-toggle-breakdown.button-link {
+    text-decoration: none;
+}

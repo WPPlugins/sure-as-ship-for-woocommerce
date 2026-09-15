@@ -1,0 +1,1524 @@
+<?php
+/**
+ * SureAsShip Shipping Method
+ *
+ * WooCommerce shipping method that fetches rates from SureAsShip API
+ *
+ * @package SureAsShip_WooCommerce
+ */
+
+defined('ABSPATH') || exit;
+
+class SureAsShip_Shipping_Method extends WC_Shipping_Method {
+
+    /**
+     * Rate meta key. The leading underscore keeps it out of the public Store API
+     * cart response and out of customer-facing order displays: it carries the
+     * merchant's own cost.
+     */
+    public const RATE_META_KEY = '_sureasship_rate_data';
+
+    /**
+     * Pre-2.0 orders stored the rate under this key.
+     */
+    public const LEGACY_RATE_META_KEY = 'sureasship_rate_data';
+
+    /**
+     * Option recording a store-currency / account-currency mismatch seen at checkout.
+     */
+    public const CURRENCY_MISMATCH_OPTION = 'sureasship_currency_mismatch';
+
+    /**
+     * API client
+     */
+    private $api;
+
+    /**
+     * Constructor
+     */
+    public function __construct($instance_id = 0) {
+        $this->id = 'sureasship';
+        $this->instance_id = absint($instance_id);
+        $this->method_title = __('Sure As Ship', 'sure-as-ship-for-woocommerce');
+        $this->method_description = __('Live Canada Post, FedEx, UPS, and Purolator rates from your Sure As Ship account.', 'sure-as-ship-for-woocommerce');
+        $this->supports = [
+            // "settings" is the store-wide page (API key, origins, boxes, booking).
+            // Without it WooCommerce hides that page and there is nowhere to enter a key.
+            'settings',
+            'shipping-zones',
+            'instance-settings',
+            'instance-settings-modal',
+        ];
+
+        $this->init();
+    }
+
+    /**
+     * Initialize settings
+     */
+    public function init() {
+        $this->init_form_fields();
+        $this->init_settings();
+
+        // Define user set variables
+        $this->title = $this->get_option('title', $this->method_title);
+        $this->enabled = $this->get_option('enabled', 'yes');
+        $this->tax_status = $this->get_option('tax_status', 'taxable');
+
+        // API client
+        $this->api = SureAsShip()->api;
+
+        // Save hook for the store-wide settings page. Registered once, however many
+        // instances WooCommerce constructs during a request.
+        if (!has_action('woocommerce_update_options_shipping_' . $this->id)) {
+            add_action('woocommerce_update_options_shipping_' . $this->id, [$this, 'process_admin_options']);
+        }
+    }
+
+    /**
+     * Define settings fields
+     */
+    public function init_form_fields() {
+        $settings_url = admin_url('admin.php?page=wc-settings&tab=shipping&section=sureasship');
+
+        $this->instance_form_fields = [
+            'title' => [
+                'title' => __('Method Title', 'sure-as-ship-for-woocommerce'),
+                'type' => 'text',
+                'description' => sprintf(
+                    /* translators: %s: URL of the Sure As Ship store-wide settings page */
+                    __('Title shown to customers at checkout. API key, origins, carriers and booking are set on the <a href="%s">Sure As Ship settings page</a>.', 'sure-as-ship-for-woocommerce'),
+                    esc_url($settings_url)
+                ),
+                'default' => __('Shipping', 'sure-as-ship-for-woocommerce'),
+            ],
+            'tax_status' => [
+                'title' => __('Tax Status', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                'class' => 'wc-enhanced-select',
+                'default' => 'taxable',
+                'options' => [
+                    'taxable' => __('Taxable', 'sure-as-ship-for-woocommerce'),
+                    'none' => __('None', 'sure-as-ship-for-woocommerce'),
+                ],
+            ],
+        ];
+
+        $this->form_fields = [
+            'enabled' => [
+                'title' => __('Enable/Disable', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Enable Sure As Ship Shipping', 'sure-as-ship-for-woocommerce'),
+                'default' => 'yes',
+            ],
+            'api_settings' => [
+                'title' => __('API Configuration', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+                'description' => sprintf(
+                    /* translators: %s: URL of the Sure As Ship API keys page */
+                    __('Enter your Sure As Ship API key (<a href="%s" target="_blank" rel="noopener noreferrer">get one here</a>), save, then add "Sure As Ship" to a shipping zone under WooCommerce &rarr; Settings &rarr; Shipping.', 'sure-as-ship-for-woocommerce'),
+                    'https://sureasship.com/user/api-keys'
+                ),
+            ],
+            'api_key' => [
+                'title' => __('API Key', 'sure-as-ship-for-woocommerce'),
+                'type' => 'password',
+                'description' => __('Your Sure As Ship API key (starts with sas_live_ or sas_test_). A test key books sandbox labels that are never charged.', 'sure-as-ship-for-woocommerce'),
+                'default' => '',
+                'placeholder' => 'sas_live_…',
+                'desc_tip' => true,
+                'custom_attributes' => ['autocomplete' => 'off'],
+            ],
+            'test_connection' => [
+                'title' => __('Test Connection', 'sure-as-ship-for-woocommerce'),
+                'type' => 'button',
+                'class' => 'button-secondary sureasship-test-connection',
+                'description' => __('Checks the key in the field above against your Sure As Ship account.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'test_mode' => [
+                'title' => __('Debug Logging', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Log API requests and responses', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __('Writes each API request to WooCommerce &rarr; Status &rarr; Logs (source "sureasship") with names, addresses, phone numbers and emails removed. Test or live mode is set by your API key, not by this box.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'origin_settings' => [
+                'title' => __('Shipping Origin Locations', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+                'description' => __('Configure one or more shipping origin locations. Multiple locations allow you to select where each order ships from at booking time.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'origin_locations' => [
+                'title' => __('Origin Locations', 'sure-as-ship-for-woocommerce'),
+                'type' => 'origin_locations',
+                'description' => __('Checkout rates are quoted from the default location.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'rate_settings' => [
+                'title' => __('Rate Display Settings', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+            ],
+            'carriers' => [
+                'title' => __('Enabled Carriers', 'sure-as-ship-for-woocommerce'),
+                'type' => 'multiselect',
+                'class' => 'wc-enhanced-select',
+                'default' => ['canadapost'],
+                'options' => [
+                    'canadapost' => __('Canada Post', 'sure-as-ship-for-woocommerce'),
+                    'fedex' => __('FedEx', 'sure-as-ship-for-woocommerce'),
+                    'ups' => __('UPS', 'sure-as-ship-for-woocommerce'),
+                    'purolator' => __('Purolator', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('Carriers to quote at checkout. Leave empty to quote every carrier on your account.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'rate_display' => [
+                'title' => __('Rate Display', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                'default' => 'all',
+                'options' => [
+                    'all' => __('Show all rates', 'sure-as-ship-for-woocommerce'),
+                    'cheapest' => __('Show only cheapest rate', 'sure-as-ship-for-woocommerce'),
+                    'cheapest_per_carrier' => __('Show cheapest per carrier', 'sure-as-ship-for-woocommerce'),
+                ],
+            ],
+            'pass_savings' => [
+                'title' => __('Customer Pricing', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Pass the discount on to customers', 'sure-as-ship-for-woocommerce'),
+                'default' => 'yes',
+                'description' => __('When enabled (default), customers see your discounted commercial rate at checkout. When disabled, customers see the full retail rate and you keep the difference between retail and your discounted cost as margin. Either way, you are billed the discounted commercial rate.', 'sure-as-ship-for-woocommerce'),
+                'desc_tip' => true,
+            ],
+            'max_rates' => [
+                'title' => __('Maximum Rates to Show', 'sure-as-ship-for-woocommerce'),
+                'type' => 'number',
+                'default' => '5',
+                'description' => __('Limit the number of shipping options shown at checkout (0 for unlimited). Rates are sorted by price, lowest first.', 'sure-as-ship-for-woocommerce'),
+                'desc_tip' => true,
+                'custom_attributes' => [
+                    'min' => '0',
+                    'max' => '20',
+                ],
+            ],
+            'show_delivery_time' => [
+                'title' => __('Show Delivery Time', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Display estimated delivery time with rates', 'sure-as-ship-for-woocommerce'),
+                'default' => 'yes',
+            ],
+            'show_carrier_logo' => [
+                'title' => __('Show Carrier Name', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Include carrier name in rate label', 'sure-as-ship-for-woocommerce'),
+                'default' => 'yes',
+            ],
+            'handling_fee_percent' => [
+                'title' => __('Markup (%)', 'sure-as-ship-for-woocommerce'),
+                'type' => 'decimal',
+                'default' => '0',
+                'description' => __('Percentage added to each rate, before the flat handling fee.', 'sure-as-ship-for-woocommerce'),
+                'desc_tip' => true,
+            ],
+            'handling_fee' => [
+                'title' => __('Handling Fee', 'sure-as-ship-for-woocommerce'),
+                'type' => 'price',
+                'default' => '0',
+                'description' => __('Flat amount added to each rate, after the markup.', 'sure-as-ship-for-woocommerce'),
+                'desc_tip' => true,
+            ],
+            'packing_settings' => [
+                'title' => __('Packing Settings', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+            ],
+            'packing_method' => [
+                'title' => __('Packing Method', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                // Boxing is an optional extra; default to single_box so it stays opt-in
+                // and matches the Shopify default (cross-surface parity).
+                'default' => 'single_box',
+                'options' => [
+                    'single_box' => __('Pack all items in one box', 'sure-as-ship-for-woocommerce'),
+                    'per_item' => __('Pack items individually', 'sure-as-ship-for-woocommerce'),
+                    'box_packing' => __('Smart box packing', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('How to calculate package dimensions for rating. "Smart box packing" packs into the boxes you tick below.', 'sure-as-ship-for-woocommerce'),
+            ],
+            // Key "boxes" (type box_sizes) so WooCommerce stores the validated list
+            // exactly where the packer reads it.
+            'boxes' => [
+                'title' => __('Box Sizes', 'sure-as-ship-for-woocommerce'),
+                'type' => 'box_sizes',
+                'description' => __('Boxes you actually ship in, used by Smart box packing. Only ticked boxes are used. "Add carrier box sizes" lists common carrier boxes, unticked, for you to choose from.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'default_weight' => [
+                'title' => __('Default Weight (lb)', 'sure-as-ship-for-woocommerce'),
+                'type' => 'decimal',
+                'default' => '0.5',
+                'description' => __('Used for products with no weight, in pounds.', 'sure-as-ship-for-woocommerce'),
+                'desc_tip' => true,
+            ],
+            'default_dimensions' => [
+                'title' => __('Default Dimensions (in)', 'sure-as-ship-for-woocommerce'),
+                'type' => 'text',
+                // Same 12x8x6 in fallback as the Shopify connector, so an unconfigured
+                // product quotes the same box on both surfaces.
+                'default' => '12x8x6',
+                'description' => __('Length x width x height in inches, used for products missing any dimension. Example: 12x8x6', 'sure-as-ship-for-woocommerce'),
+                'desc_tip' => true,
+            ],
+            'booking_settings' => [
+                'title' => __('Booking Settings', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+            ],
+            'auto_book' => [
+                'title' => __('Auto-Book Shipments', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                'default' => 'no',
+                'options' => [
+                    'no' => __('Manual booking only', 'sure-as-ship-for-woocommerce'),
+                    'processing' => __('Book when order is Processing', 'sure-as-ship-for-woocommerce'),
+                    'completed' => __('Book when order is Completed', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('Books the service the customer chose at checkout, in the background, when the order reaches this status. With a live key each booking is charged to your Sure As Ship account.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'notify_customer' => [
+                'title' => __('Tracking Email', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Email the customer their tracking number when a shipment is booked', 'sure-as-ship-for-woocommerce'),
+                'default' => 'yes',
+            ],
+
+            // ─── Global Shipping Options ────────────────────────────────────
+            'shipping_options_title' => [
+                'title' => __('Shipping Options', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'title',
+                'description' => __('These apply to every shipment booked from this store (not per-order) and are priced into the rates shown at checkout. For a one-off shipment that needs different options, book it in your Sure As Ship account at sureasship.com.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'accessorial_signature' => [
+                'title' => __('Require Signature', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'checkbox',
+                'label' => __('Require signature on delivery for every shipment', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+            ],
+            'accessorial_saturday' => [
+                'title' => __('Saturday Delivery', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'checkbox',
+                'label' => __('Request Saturday delivery (FedEx/UPS only)', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+            ],
+            'accessorial_hold' => [
+                'title' => __('Hold for Pickup', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'checkbox',
+                'label' => __('Hold at a carrier location for pickup (where supported)', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+            ],
+
+            // ─── Carrier Pickup ─────────────────────────────────────────────
+            'pickup_section_title' => [
+                'title' => __('Carrier Pickup', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'title',
+                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address. FedEx, UPS, and Purolator are supported — Canada Post pickup is not available yet.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'pickup_enabled' => [
+                'title' => __('Enable Pickup', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'checkbox',
+                'label' => __('Schedule a carrier pickup for every shipment', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+            ],
+            'pickup_delay_days' => [
+                'title' => __('Pickup Delay (business days)', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'number',
+                'default' => '1',
+                'custom_attributes' => ['min' => '0', 'max' => '30', 'step' => '1'],
+                'description' => __('Business days after the order before the pickup is scheduled. 0 = same business day, 1 = next business day. Weekends and holidays are skipped.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'pickup_ready_time' => [
+                'title' => __('Pickup Ready Time', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'time',
+                'default' => '09:00',
+                'description' => __('Earliest pickup time, 24-hour HH:MM.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'pickup_close_time' => [
+                'title' => __('Pickup Close Time', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'time',
+                'default' => '17:00',
+                'description' => __('Latest pickup time, 24-hour HH:MM.', 'sure-as-ship-for-woocommerce'),
+            ],
+
+            'fallback_settings' => [
+                'title' => __('Fallback Settings', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+                'description' => __('Shown only when Sure As Ship cannot be reached. When a destination or cart simply cannot be shipped, no rate is shown, so customers never buy shipping you cannot book.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'fallback_enabled' => [
+                'title' => __('Enable Fallback', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Show a flat rate if Sure As Ship is unreachable', 'sure-as-ship-for-woocommerce'),
+                'default' => 'yes',
+            ],
+            'fallback_cost' => [
+                'title' => __('Fallback Cost', 'sure-as-ship-for-woocommerce'),
+                'type' => 'price',
+                'default' => '15.00',
+                'description' => __('Flat rate to show if the API cannot be reached. Orders placed at this rate are booked from the order screen with "Book with Sure As Ship".', 'sure-as-ship-for-woocommerce'),
+            ],
+            'fallback_label' => [
+                'title' => __('Fallback Label', 'sure-as-ship-for-woocommerce'),
+                'type' => 'text',
+                'default' => __('Standard Shipping', 'sure-as-ship-for-woocommerce'),
+            ],
+
+            // ─── International / Customs (FedEx ETD) ────────────────────────
+            'customs_section_title' => [
+                'title' => __('International Shipping (Customs Defaults)', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'title',
+                'description' => __('Defaults used when an order ships across a border. Each order line item becomes one commodity on the customs invoice. Per-product HS code and country of manufacture are set on each product\'s Shipping tab.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'customs_default_description' => [
+                'title' => __('Default Customs Description', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'text',
+                'default' => '',
+                'description' => __('e.g. "Apparel" or "Cotton t-shirts". Used when a product has no specific description.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'customs_default_hs_code' => [
+                'title' => __('Default Harmonized Code (HS)', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'text',
+                'default' => '',
+                'description' => __('Fallback HS code for products that do not have one set. Format: 6109.10.00', 'sure-as-ship-for-woocommerce'),
+            ],
+            'customs_default_country_of_manufacture' => [
+                'title' => __('Default Country of Manufacture', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'select',
+                'default' => '',
+                'options' => [
+                    ''   => __('-- Same as origin --', 'sure-as-ship-for-woocommerce'),
+                    'US' => 'US',
+                    'CA' => 'CA',
+                    'MX' => 'MX',
+                    'CN' => 'CN',
+                    'OTHER' => __('Other (set per product)', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('Two-letter ISO country code where goods are manufactured.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'customs_default_purpose' => [
+                'title' => __('Default Shipment Purpose', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'select',
+                'default' => 'SOLD',
+                'options' => [
+                    'SOLD'              => __('Sold (commercial sale)', 'sure-as-ship-for-woocommerce'),
+                    'SAMPLE'            => __('Sample', 'sure-as-ship-for-woocommerce'),
+                    'GIFT'              => __('Gift', 'sure-as-ship-for-woocommerce'),
+                    'REPAIR_AND_RETURN' => __('Repair and return', 'sure-as-ship-for-woocommerce'),
+                    'NOT_SOLD'          => __('Not sold (other)', 'sure-as-ship-for-woocommerce'),
+                ],
+            ],
+            'customs_default_terms_of_sale' => [
+                'title' => __('Default Incoterm', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'select',
+                'default' => 'DAP',
+                'options' => [
+                    'DDP' => __('DDP — Delivered Duty Paid', 'sure-as-ship-for-woocommerce'),
+                    'DAP' => __('DAP — Delivered at Place', 'sure-as-ship-for-woocommerce'),
+                    'EXW' => __('EXW — Ex Works', 'sure-as-ship-for-woocommerce'),
+                    'FCA' => __('FCA — Free Carrier', 'sure-as-ship-for-woocommerce'),
+                    'CIP' => __('CIP — Carriage and Insurance Paid', 'sure-as-ship-for-woocommerce'),
+                    'CPT' => __('CPT — Carriage Paid To', 'sure-as-ship-for-woocommerce'),
+                ],
+            ],
+            'customs_auto_attest' => [
+                'title' => __('Automatic Customs Attestation', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'checkbox',
+                'label' => __('I certify that customs information for international orders is accurate', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __('When enabled, each booked international shipment attests that its customs declaration is accurate, and FedEx generates and transmits the commercial invoice electronically. You remain the shipper of record and are responsible for the accuracy of customs information.', 'sure-as-ship-for-woocommerce'),
+            ],
+        ];
+    }
+
+    /**
+     * Validate the API key: trimmed, and rejected with a visible error when it is not
+     * a Sure As Ship key (a bad key otherwise just makes the method vanish at checkout).
+     */
+    public function validate_api_key_field($key, $value) {
+        $value = trim(sanitize_text_field(wp_unslash((string) $value)));
+        if ($value !== '' && !SureAsShip_API::is_valid_key_format($value)) {
+            WC_Admin_Settings::add_error(__('Sure As Ship: that API key is not valid. Keys start with sas_live_ or sas_test_ followed by 32 characters. The previous key was kept.', 'sure-as-ship-for-woocommerce'));
+            return (string) $this->get_option('api_key', '');
+        }
+        return $value;
+    }
+
+    /**
+     * Save the settings, then refuse a pickup window that closes before it opens.
+     *
+     * Carriers reject such a pickup, so every booking from the store failed with
+     * "Pickup ready_time must be earlier than close_time" (2026-09-13 QA) while the
+     * page had said "Your settings have been saved." Pickup is switched off so
+     * bookings keep working, and the merchant is told why.
+     */
+    public function process_admin_options() {
+        $saved = parent::process_admin_options();
+        if (empty($this->instance_id)) {
+            $this->switch_off_backwards_pickup_window();
+        }
+        return $saved;
+    }
+
+    /**
+     * Turn carrier pickup off when its close time is not after its ready time.
+     */
+    private function switch_off_backwards_pickup_window(): void {
+        $key = $this->get_option_key();
+        $settings = get_option($key, []);
+        if (!is_array($settings) || ($settings['pickup_enabled'] ?? 'no') !== 'yes') {
+            return;
+        }
+        $ready = (string) ($settings['pickup_ready_time'] ?? '09:00');
+        $close = (string) ($settings['pickup_close_time'] ?? '17:00');
+        if (strcmp($close, $ready) > 0) {
+            return;
+        }
+        $settings['pickup_enabled'] = 'no';
+        update_option($key, $settings, true);
+        $this->settings = $settings;
+        WC_Admin_Settings::add_error(__('Sure As Ship: the pickup close time must be later than the ready time. Carrier pickup was switched off so bookings keep working. Set a valid window and switch pickup back on.', 'sure-as-ship-for-woocommerce'));
+    }
+
+    /**
+     * Pickup times must be HH:MM.
+     */
+    public function validate_time_field($key, $value) {
+        $value = sanitize_text_field(wp_unslash((string) $value));
+        if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $value)) {
+            return (string) ($this->form_fields[$key]['default'] ?? '');
+        }
+        return $value;
+    }
+
+    /**
+     * Render a native time input.
+     */
+    public function generate_time_html($key, $data) {
+        $data['type'] = 'time';
+        return $this->generate_text_html($key, $data);
+    }
+
+    /**
+     * Default dimensions must be three positive numbers.
+     */
+    public function validate_default_dimensions_field($key, $value) {
+        $value = strtolower(str_replace(' ', '', sanitize_text_field(wp_unslash((string) $value))));
+        $parts = explode('x', $value);
+        if (count($parts) !== 3 || min(array_map('floatval', $parts)) <= 0) {
+            WC_Admin_Settings::add_error(__('Sure As Ship: default dimensions must look like 12x8x6 (inches). They were reset to 12x8x6.', 'sure-as-ship-for-woocommerce'));
+            return '12x8x6';
+        }
+        return implode('x', array_map(static fn($p) => (string) (float) $p, $parts));
+    }
+
+    /**
+     * Generate button HTML
+     */
+    public function generate_button_html($key, $data) {
+        $field_key = $this->get_field_key($key);
+        $defaults = [
+            'class' => 'button-secondary',
+            'title' => '',
+            'description' => '',
+        ];
+        $data = wp_parse_args($data, $defaults);
+
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc">
+                <label for="<?php echo esc_attr($field_key); ?>"><?php echo wp_kses_post($data['title']); ?></label>
+            </th>
+            <td class="forminp">
+                <button type="button" class="<?php echo esc_attr($data['class']); ?>" id="<?php echo esc_attr($field_key); ?>">
+                    <?php echo esc_html($data['title']); ?>
+                </button>
+                <p class="description"><?php echo wp_kses_post($data['description']); ?></p>
+                <span class="sureasship-connection-result" role="status" aria-live="polite"></span>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * Generate box sizes HTML
+     */
+    public function generate_box_sizes_html($key, $data) {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        // Only the merchant's own boxes. Built-in carrier sizes are never saved as
+        // "configured" just by visiting the page.
+        $boxes = is_array($settings['boxes'] ?? null) ? array_values($settings['boxes']) : [];
+
+        $dim_unit = SureAsShip_Box_Packer::get_dimension_unit();
+        $weight_unit = SureAsShip_Box_Packer::get_weight_unit();
+
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc">
+                <?php echo wp_kses_post($data['title']); ?>
+            </th>
+            <td class="forminp sureasship-box-sizes-field">
+                <div class="sureasship-boxes-wrapper">
+                    <input type="hidden" name="woocommerce_sureasship_boxes_present" value="1" />
+                    <table class="sureasship-boxes-table widefat">
+                        <thead>
+                            <tr>
+                                <th class="check-column"><input type="checkbox" class="sureasship-check-all" aria-label="<?php esc_attr_e('Use all boxes', 'sure-as-ship-for-woocommerce'); ?>" /></th>
+                                <th><?php esc_html_e('Name', 'sure-as-ship-for-woocommerce'); ?></th>
+                                <?php /* translators: %s: store dimension unit, e.g. cm */ ?>
+                                <th><?php echo esc_html(sprintf(__('Length (%s)', 'sure-as-ship-for-woocommerce'), $dim_unit)); ?></th>
+                                <?php /* translators: %s: store dimension unit, e.g. cm */ ?>
+                                <th><?php echo esc_html(sprintf(__('Width (%s)', 'sure-as-ship-for-woocommerce'), $dim_unit)); ?></th>
+                                <?php /* translators: %s: store dimension unit, e.g. cm */ ?>
+                                <th><?php echo esc_html(sprintf(__('Height (%s)', 'sure-as-ship-for-woocommerce'), $dim_unit)); ?></th>
+                                <?php /* translators: %s: store weight unit, e.g. kg */ ?>
+                                <th><?php echo esc_html(sprintf(__('Max Weight (%s)', 'sure-as-ship-for-woocommerce'), $weight_unit)); ?></th>
+                                <th class="actions"><?php esc_html_e('Actions', 'sure-as-ship-for-woocommerce'); ?></th>
+                            </tr>
+                        </thead>
+                        <tbody id="sureasship-boxes-list">
+                            <?php foreach ($boxes as $index => $box): ?>
+                                <?php $this->render_box_row((int) $index, (array) $box); ?>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+
+                    <div class="sureasship-boxes-actions">
+                        <button type="button" class="button sureasship-add-box">
+                            <?php esc_html_e('+ Add Custom Box', 'sure-as-ship-for-woocommerce'); ?>
+                        </button>
+                        <button type="button" class="button sureasship-reset-boxes">
+                            <?php esc_html_e('Add carrier box sizes', 'sure-as-ship-for-woocommerce'); ?>
+                        </button>
+                    </div>
+
+                    <p class="description">
+                        <?php echo wp_kses_post($data['description']); ?>
+                    </p>
+                </div>
+
+                <!-- Hidden template for new box row -->
+                <script type="text/template" id="sureasship-box-row-template">
+                    <?php $this->render_box_row('{{INDEX}}', [
+                        'id' => '',
+                        'name' => '',
+                        'length' => '',
+                        'width' => '',
+                        'height' => '',
+                        'max_weight' => '',
+                        'enabled' => true,
+                    ]); ?>
+                </script>
+
+                <!-- Carrier box sizes offered by "Add carrier box sizes" -->
+                <script type="application/json" id="sureasship-default-boxes">
+                    <?php echo wp_json_encode($this->get_default_boxes_for_display()); ?>
+                </script>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * Render a single box row
+     *
+     * @param int|string $index Row index, or the "{{INDEX}}" template placeholder.
+     * @param array $box Box stored in inches/pounds.
+     */
+    private function render_box_row($index, array $box) {
+        $is_template = ($index === '{{INDEX}}');
+
+        // Convert stored inches/lbs to display units
+        if (!$is_template && !empty($box['length'])) {
+            $length = round(SureAsShip_Box_Packer::from_inches((float)$box['length']), 2);
+            $width = round(SureAsShip_Box_Packer::from_inches((float)($box['width'] ?? 0)), 2);
+            $height = round(SureAsShip_Box_Packer::from_inches((float)($box['height'] ?? 0)), 2);
+            $max_weight = round(SureAsShip_Box_Packer::from_pounds((float)($box['max_weight'] ?? 0)), 2);
+        } else {
+            $length = $box['length'] ?? '';
+            $width = $box['width'] ?? '';
+            $height = $box['height'] ?? '';
+            $max_weight = $box['max_weight'] ?? '';
+        }
+
+        $enabled = isset($box['enabled']) ? (bool)$box['enabled'] : true;
+        $name_prefix = 'woocommerce_sureasship_boxes[' . $index . ']';
+        $number_fields = [
+            'length' => [$length, __('Length', 'sure-as-ship-for-woocommerce')],
+            'width' => [$width, __('Width', 'sure-as-ship-for-woocommerce')],
+            'height' => [$height, __('Height', 'sure-as-ship-for-woocommerce')],
+            'max_weight' => [$max_weight, __('Max weight', 'sure-as-ship-for-woocommerce')],
+        ];
+        ?>
+        <tr class="sureasship-box-row" data-index="<?php echo esc_attr((string) $index); ?>">
+            <td class="check-column">
+                <input type="checkbox"
+                       name="<?php echo esc_attr($name_prefix . '[enabled]'); ?>"
+                       value="1"
+                       aria-label="<?php esc_attr_e('Use this box', 'sure-as-ship-for-woocommerce'); ?>"
+                       <?php checked($enabled); ?> />
+            </td>
+            <td>
+                <input type="text"
+                       name="<?php echo esc_attr($name_prefix . '[name]'); ?>"
+                       value="<?php echo esc_attr($box['name'] ?? ''); ?>"
+                       placeholder="<?php esc_attr_e('Box name', 'sure-as-ship-for-woocommerce'); ?>"
+                       aria-label="<?php esc_attr_e('Box name', 'sure-as-ship-for-woocommerce'); ?>"
+                       class="regular-text" />
+                <input type="hidden"
+                       name="<?php echo esc_attr($name_prefix . '[id]'); ?>"
+                       value="<?php echo esc_attr($box['id'] ?? ''); ?>" />
+            </td>
+            <?php foreach ($number_fields as $field => [$field_value, $field_label]): ?>
+                <td>
+                    <input type="number"
+                           name="<?php echo esc_attr($name_prefix . '[' . $field . ']'); ?>"
+                           value="<?php echo esc_attr((string) $field_value); ?>"
+                           step="0.01"
+                           min="0"
+                           aria-label="<?php echo esc_attr($field_label); ?>"
+                           class="small-text" />
+                </td>
+            <?php endforeach; ?>
+            <td class="actions">
+                <button type="button" class="button-link sureasship-delete-box" aria-label="<?php esc_attr_e('Delete box', 'sure-as-ship-for-woocommerce'); ?>">
+                    <span class="dashicons dashicons-trash" aria-hidden="true"></span>
+                </button>
+            </td>
+        </tr>
+        <?php
+    }
+
+    /**
+     * Get default boxes converted for display in current units
+     */
+    private function get_default_boxes_for_display(): array {
+        $boxes = SureAsShip_Box_Packer::get_default_boxes();
+        $display_boxes = [];
+
+        foreach ($boxes as $box) {
+            $display_boxes[] = [
+                'id' => $box['id'],
+                'name' => $box['name'],
+                'length' => round(SureAsShip_Box_Packer::from_inches((float)$box['length']), 2),
+                'width' => round(SureAsShip_Box_Packer::from_inches((float)$box['width']), 2),
+                'height' => round(SureAsShip_Box_Packer::from_inches((float)$box['height']), 2),
+                'max_weight' => round(SureAsShip_Box_Packer::from_pounds((float)$box['max_weight']), 2),
+            ];
+        }
+
+        return $display_boxes;
+    }
+
+    /**
+     * Validate box sizes field.
+     *
+     * WooCommerce has already verified the settings-page nonce before calling this.
+     */
+    public function validate_box_sizes_field($key, $value) {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- WooCommerce verifies the settings nonce before saving.
+        $settings = get_option('woocommerce_sureasship_settings', []);
+
+        // The box table was not part of this form post: keep what is stored rather
+        // than inventing a list.
+        if (empty($_POST['woocommerce_sureasship_boxes_present'])) {
+            return is_array($settings['boxes'] ?? null) ? $settings['boxes'] : [];
+        }
+
+        $boxes_raw = isset($_POST['woocommerce_sureasship_boxes']) && is_array($_POST['woocommerce_sureasship_boxes'])
+            ? wp_unslash($_POST['woocommerce_sureasship_boxes']) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each field is sanitized below.
+            : [];
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        $boxes = [];
+        foreach ($boxes_raw as $box) {
+            if (!is_array($box)) {
+                continue;
+            }
+            $length = SureAsShip_Box_Packer::to_inches((float) ($box['length'] ?? 0));
+            $width = SureAsShip_Box_Packer::to_inches((float) ($box['width'] ?? 0));
+            $height = SureAsShip_Box_Packer::to_inches((float) ($box['height'] ?? 0));
+            $max_weight = SureAsShip_Box_Packer::to_pounds((float) ($box['max_weight'] ?? 0));
+
+            // A box without all three dimensions cannot be packed into.
+            if ($length <= 0 || $width <= 0 || $height <= 0) {
+                continue;
+            }
+
+            $boxes[] = [
+                'id' => sanitize_key((string) ($box['id'] ?? '')) ?: 'custom_' . count($boxes),
+                'name' => sanitize_text_field((string) ($box['name'] ?? '')),
+                'length' => round($length, 2),
+                'width' => round($width, 2),
+                'height' => round($height, 2),
+                'max_weight' => round(max(0, $max_weight), 2),
+                'enabled' => !empty($box['enabled']),
+            ];
+        }
+
+        return $boxes;
+    }
+
+    /**
+     * Generate origin locations HTML
+     */
+    public function generate_origin_locations_html($key, $data) {
+        $locations = self::get_origin_locations();
+
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc">
+                <?php echo wp_kses_post($data['title']); ?>
+            </th>
+            <td class="forminp sureasship-origin-locations-field">
+                <div class="sureasship-origins-wrapper">
+                    <input type="hidden" name="sureasship_origins_present" value="1" />
+                    <div id="sureasship-origins-list" class="sureasship-origins-list">
+                        <?php foreach (array_values($locations) as $index => $location): ?>
+                            <?php $this->render_origin_location_card($index, $location); ?>
+                        <?php endforeach; ?>
+                    </div>
+
+                    <div class="sureasship-origins-actions">
+                        <button type="button" class="button sureasship-add-origin">
+                            <?php esc_html_e('+ Add Location', 'sure-as-ship-for-woocommerce'); ?>
+                        </button>
+                    </div>
+
+                    <p class="description">
+                        <?php echo wp_kses_post($data['description']); ?>
+                    </p>
+                </div>
+
+                <!-- Hidden template for new location card -->
+                <script type="text/template" id="sureasship-origin-template">
+                    <?php $this->render_origin_location_card('{{INDEX}}', [
+                        'id' => '',
+                        'name' => '',
+                        'company' => '',
+                        'address1' => '',
+                        'address2' => '',
+                        'city' => '',
+                        'province' => '',
+                        'postal' => '',
+                        'country' => 'CA',
+                        'phone' => '',
+                        'is_default' => false,
+                    ]); ?>
+                </script>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * Render a single origin location card
+     *
+     * @param int|string $index Card index, or the "{{INDEX}}" template placeholder.
+     * @param array $location Stored location.
+     */
+    private function render_origin_location_card($index, array $location) {
+        $is_template = ($index === '{{INDEX}}');
+        $is_default = !$is_template && !empty($location['is_default']);
+        $location_name = ($location['name'] ?? '') ?: (($location['company'] ?? '') ?: __('Location', 'sure-as-ship-for-woocommerce'));
+        $prefix = 'sureasship_origins[' . $index . ']';
+        $id_prefix = 'sureasship_origin_' . $index . '_';
+
+        $countries = WC()->countries ? WC()->countries->get_countries() : ['CA' => 'Canada', 'US' => 'United States (US)'];
+        $text_fields = [
+            'name' => [__('Location Name', 'sure-as-ship-for-woocommerce'), __('e.g., Main Warehouse', 'sure-as-ship-for-woocommerce')],
+            'company' => [__('Company', 'sure-as-ship-for-woocommerce'), ''],
+            'address1' => [__('Address Line 1', 'sure-as-ship-for-woocommerce'), ''],
+            'address2' => [__('Address Line 2', 'sure-as-ship-for-woocommerce'), ''],
+            'city' => [__('City', 'sure-as-ship-for-woocommerce'), ''],
+            'province' => [__('Province / State', 'sure-as-ship-for-woocommerce'), __('e.g., ON', 'sure-as-ship-for-woocommerce')],
+            'postal' => [__('Postal / ZIP Code', 'sure-as-ship-for-woocommerce'), ''],
+            'phone' => [__('Phone', 'sure-as-ship-for-woocommerce'), ''],
+        ];
+        ?>
+        <div class="sureasship-origin-card <?php echo $is_default ? 'is-default' : ''; ?>" data-index="<?php echo esc_attr((string) $index); ?>">
+            <div class="sureasship-origin-header">
+                <span class="sureasship-origin-title">
+                    <?php if ($is_default): ?>
+                        <span class="sureasship-default-badge"><?php esc_html_e('Default', 'sure-as-ship-for-woocommerce'); ?></span>
+                    <?php endif; ?>
+                    <span class="sureasship-origin-name"><?php echo esc_html($location_name); ?></span>
+                </span>
+                <span class="sureasship-origin-actions">
+                    <button type="button" class="button-link sureasship-toggle-origin" aria-expanded="<?php echo $is_template ? 'true' : 'false'; ?>" aria-label="<?php esc_attr_e('Show or hide location details', 'sure-as-ship-for-woocommerce'); ?>">
+                        <span class="dashicons dashicons-arrow-down-alt2" aria-hidden="true"></span>
+                    </button>
+                    <?php if (!$is_default): ?>
+                        <button type="button" class="button-link sureasship-delete-origin" aria-label="<?php esc_attr_e('Delete location', 'sure-as-ship-for-woocommerce'); ?>">
+                            <span class="dashicons dashicons-trash" aria-hidden="true"></span>
+                        </button>
+                    <?php endif; ?>
+                </span>
+            </div>
+            <div class="sureasship-origin-body<?php echo $is_template ? '' : ' sureasship-hidden'; ?>">
+                <input type="hidden" name="<?php echo esc_attr($prefix . '[id]'); ?>"
+                       value="<?php echo esc_attr((string) ($location['id'] ?? '')); ?>" />
+                <input type="hidden" name="<?php echo esc_attr($prefix . '[is_default]'); ?>"
+                       value="<?php echo $is_default ? '1' : '0'; ?>" />
+
+                <?php foreach ($text_fields as $field => [$label, $placeholder]): ?>
+                    <p class="form-field">
+                        <label for="<?php echo esc_attr($id_prefix . $field); ?>"><?php echo esc_html($label); ?></label>
+                        <input type="text" id="<?php echo esc_attr($id_prefix . $field); ?>"
+                               name="<?php echo esc_attr($prefix . '[' . $field . ']'); ?>"
+                               value="<?php echo esc_attr((string) ($location[$field] ?? '')); ?>"
+                               placeholder="<?php echo esc_attr($placeholder); ?>"
+                               class="<?php echo $field === 'name' ? 'sureasship-origin-name-input' : ''; ?>" />
+                    </p>
+                <?php endforeach; ?>
+                <p class="form-field">
+                    <label for="<?php echo esc_attr($id_prefix . 'country'); ?>"><?php esc_html_e('Country', 'sure-as-ship-for-woocommerce'); ?></label>
+                    <select id="<?php echo esc_attr($id_prefix . 'country'); ?>" name="<?php echo esc_attr($prefix . '[country]'); ?>">
+                        <?php foreach ($countries as $code => $name): ?>
+                            <option value="<?php echo esc_attr($code); ?>" <?php selected(($location['country'] ?? '') ?: 'CA', $code); ?>>
+                                <?php echo esc_html($name); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </p>
+                <p class="form-field">
+                    <label>
+                        <input type="checkbox" name="<?php echo esc_attr($prefix . '[residential]'); ?>" value="1"
+                               <?php checked(!empty($location['residential'])); ?> />
+                        <?php esc_html_e('Residential ship-from address', 'sure-as-ship-for-woocommerce'); ?>
+                    </label>
+                    <span class="description"><?php esc_html_e('Check if this location is a home/residence. Carriers add a residential pickup surcharge.', 'sure-as-ship-for-woocommerce'); ?></span>
+                </p>
+
+                <?php if (!$is_default): ?>
+                    <p class="form-field">
+                        <label>
+                            <input type="checkbox" class="sureasship-set-default-origin" value="1" />
+                            <?php esc_html_e('Set as default location', 'sure-as-ship-for-woocommerce'); ?>
+                        </label>
+                    </p>
+                <?php endif; ?>
+            </div>
+        </div>
+        <?php
+    }
+
+    /**
+     * Initial ship-from location for a store that has not saved one yet: the legacy
+     * single-location fields if present, otherwise the WooCommerce store address.
+     */
+    private static function default_origin_from_store(): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+
+        // Try legacy single-location fields first
+        if (!empty($settings['origin_postal']) || !empty($settings['origin_address1'])) {
+            return [
+                'id' => 'origin_default',
+                'name' => $settings['origin_name'] ?? get_bloginfo('name'),
+                'company' => $settings['origin_company'] ?? '',
+                'address1' => $settings['origin_address1'] ?? '',
+                'address2' => $settings['origin_address2'] ?? '',
+                'city' => $settings['origin_city'] ?? '',
+                'province' => $settings['origin_province'] ?? '',
+                'postal' => $settings['origin_postal'] ?? '',
+                'country' => ($settings['origin_country'] ?? '') ?: 'CA',
+                'phone' => $settings['origin_phone'] ?? '',
+                'is_default' => true,
+            ];
+        }
+
+        // Pre-fill from the WooCommerce store address. Sure As Ship ships from Canada
+        // and the US only, so any other store country pre-fills as Canada.
+        $base_country = WC()->countries ? WC()->countries->get_base_country() : 'CA';
+        $country = in_array($base_country, ['CA', 'US'], true) ? $base_country : 'CA';
+
+        return [
+            'id' => 'origin_default',
+            'name' => get_bloginfo('name'),
+            'company' => '',
+            'address1' => get_option('woocommerce_store_address', ''),
+            'address2' => get_option('woocommerce_store_address_2', ''),
+            'city' => get_option('woocommerce_store_city', ''),
+            'province' => ($country === $base_country && WC()->countries) ? WC()->countries->get_base_state() : '',
+            'postal' => strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) get_option('woocommerce_store_postcode', ''))),
+            'country' => $country,
+            'phone' => '',
+            'is_default' => true,
+        ];
+    }
+
+    /**
+     * Validate origin locations field.
+     *
+     * WooCommerce has already verified the settings-page nonce before calling this.
+     */
+    public function validate_origin_locations_field($key, $value) {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- WooCommerce verifies the settings nonce before saving.
+        if (empty($_POST['sureasship_origins_present'])) {
+            return self::get_origin_locations();
+        }
+
+        $origins_raw = isset($_POST['sureasship_origins']) && is_array($_POST['sureasship_origins'])
+            ? wp_unslash($_POST['sureasship_origins']) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each field is sanitized below.
+            : [];
+        $posted_key = isset($_POST['woocommerce_sureasship_api_key'])
+            ? trim(sanitize_text_field(wp_unslash($_POST['woocommerce_sureasship_api_key'])))
+            : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        $locations = [];
+        $default_index = null;
+
+        foreach ($origins_raw as $origin) {
+            if (!is_array($origin)) {
+                continue;
+            }
+            $clean = [];
+            foreach (['name', 'company', 'address1', 'address2', 'city', 'province', 'phone'] as $field) {
+                $clean[$field] = sanitize_text_field((string) ($origin[$field] ?? ''));
+            }
+            $clean['province'] = strtoupper($clean['province']);
+            $clean['postal'] = strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) ($origin['postal'] ?? '')));
+            $country = strtoupper(sanitize_text_field((string) ($origin['country'] ?? '')));
+            $clean['country'] = preg_match('/^[A-Z]{2}$/', $country) ? $country : 'CA';
+
+            // Skip empty entries
+            if ($clean['postal'] === '' && $clean['address1'] === '' && $clean['name'] === '') {
+                continue;
+            }
+
+            $clean['id'] = sanitize_key((string) ($origin['id'] ?? '')) ?: 'origin_' . strtolower(wp_generate_password(8, false));
+            $clean['residential'] = !empty($origin['residential']);
+            $clean['is_default'] = false;
+
+            if ($default_index === null && !empty($origin['is_default'])) {
+                $default_index = count($locations);
+            }
+            $locations[] = $clean;
+        }
+
+        // Ensure at least one location
+        if (empty($locations)) {
+            WC_Admin_Settings::add_error(__('Sure As Ship: at least one ship-from location is required. The previous locations were kept.', 'sure-as-ship-for-woocommerce'));
+            return self::get_origin_locations();
+        }
+
+        // Exactly one default: the one the merchant marked, else the first.
+        $locations[$default_index ?? 0]['is_default'] = true;
+
+        // Origin-country policy: a US ship-from origin is only valid for a US-registered
+        // Sure As Ship account (mirrors the website + the server-side API guard). Reset
+        // any disallowed origin to Canada and warn the merchant up front, instead of
+        // letting it silently return no rates at checkout. Best-effort: if we can't read
+        // the account's allowed origins, leave them as-is (the API still enforces this).
+        // Uses the key being saved in this same form, not the previously stored one.
+        $api = new SureAsShip_API();
+        if ($posted_key !== '' && SureAsShip_API::is_valid_key_format($posted_key)) {
+            $api->set_api_key($posted_key);
+        }
+        $profile = $api->is_configured() ? $api->get_profile() : null;
+        if (is_array($profile)) {
+            $allowed = $profile['profile']['allowed_origin_countries'] ?? null;
+            if (is_array($allowed) && !empty($allowed)) {
+                $allowed = array_map('strtoupper', $allowed);
+                $reset = [];
+                foreach ($locations as &$loc) {
+                    if (!in_array($loc['country'], $allowed, true)) {
+                        $reset[] = $loc['name'] !== '' ? $loc['name'] : $loc['postal'];
+                        $loc['country'] = 'CA';
+                    }
+                }
+                unset($loc);
+                if (!empty($reset)) {
+                    WC_Admin_Settings::add_error(sprintf(
+                        /* translators: %s: comma-separated origin names that were reset */
+                        __('Sure As Ship: your account cannot ship from the country set on these locations, so they were reset to Canada: %s. US-origin shipping is for US-registered companies only.', 'sure-as-ship-for-woocommerce'),
+                        implode(', ', $reset)
+                    ));
+                }
+            }
+        }
+
+        // The postal code must match the origin's declared country — a foreign
+        // postal stored under CA/US would pass the country policy yet fail every
+        // carrier at rating, showing customers no rates with no explanation.
+        $bad_postal = [];
+        foreach ($locations as $loc) {
+            $ok = $loc['country'] === 'US'
+                ? (bool) preg_match('/^\d{5}(\d{4})?$/', $loc['postal'])
+                : (bool) preg_match('/^[A-Z]\d[A-Z]\d[A-Z]\d$/', $loc['postal']);
+            if (!$ok) {
+                $name = $loc['name'] !== '' ? $loc['name'] : $loc['postal'];
+                $bad_postal[] = sprintf('%s (%s, %s)', $name, $loc['postal'], $loc['country']);
+            }
+        }
+        if (!empty($bad_postal)) {
+            WC_Admin_Settings::add_error(sprintf(
+                /* translators: %s: comma-separated origin names with invalid postal codes */
+                __('Sure As Ship: these ship-from locations have a postal code that does not match their country, so no rates will appear at checkout until fixed: %s', 'sure-as-ship-for-woocommerce'),
+                implode(', ', $bad_postal)
+            ));
+        }
+
+        return $locations;
+    }
+
+    /**
+     * Get all origin locations
+     */
+    public static function get_origin_locations(): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        $locations = is_array($settings['origin_locations'] ?? null) ? array_values($settings['origin_locations']) : [];
+
+        if (empty($locations)) {
+            return [self::default_origin_from_store()];
+        }
+
+        // Guarantee exactly one default, and an id on every location, for stores
+        // saved by older versions.
+        $has_default = false;
+        foreach ($locations as $i => $location) {
+            if (empty($location['id'])) {
+                $locations[$i]['id'] = 'origin_' . $i;
+            }
+            if (!empty($location['is_default']) && !$has_default) {
+                $has_default = true;
+            } else {
+                $locations[$i]['is_default'] = false;
+            }
+        }
+        if (!$has_default) {
+            $locations[0]['is_default'] = true;
+        }
+
+        return $locations;
+    }
+
+    /**
+     * Get default origin location
+     */
+    public static function get_default_origin(): array {
+        $locations = self::get_origin_locations();
+
+        foreach ($locations as $location) {
+            if (!empty($location['is_default'])) {
+                return $location;
+            }
+        }
+
+        return $locations[0] ?? [];
+    }
+
+    /**
+     * Get origin by ID
+     */
+    public static function get_origin_by_id(string $id): ?array {
+        $locations = self::get_origin_locations();
+
+        foreach ($locations as $location) {
+            if (($location['id'] ?? '') === $id) {
+                return $location;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Rate data stored on an order's shipping line, from either meta key.
+     *
+     * @param WC_Order_Item_Shipping $item
+     */
+    public static function get_item_rate_data($item): ?array {
+        $data = $item->get_meta(self::RATE_META_KEY);
+        if (empty($data)) {
+            $data = $item->get_meta(self::LEGACY_RATE_META_KEY);
+        }
+        return is_array($data) && !empty($data['service_code']) ? $data : null;
+    }
+
+    /**
+     * Check if this method is available
+     */
+    public function is_available($package) {
+        if (!$this->is_enabled()) {
+            return false;
+        }
+
+        // The store-wide "Enable Sure As Ship Shipping" switch. WooCommerce fills
+        // $this->enabled from the ZONE toggle for a zone method, so on its own this
+        // setting did nothing: unticked, checkout still showed Sure As Ship rates
+        // (2026-09-13 QA).
+        $store_wide = get_option('woocommerce_sureasship_settings', []);
+        if (is_array($store_wide) && ($store_wide['enabled'] ?? 'yes') === 'no') {
+            return false;
+        }
+
+        if (!$this->api || !$this->api->is_configured()) {
+            return false;
+        }
+
+        // Check destination country
+        $country = $package['destination']['country'] ?? '';
+        if (empty($country)) {
+            return false;
+        }
+
+        // WooCommerce's own checks and its woocommerce_shipping_sureasship_is_available filter.
+        return parent::is_available($package);
+    }
+
+    /**
+     * Calculate shipping rates
+     */
+    public function calculate_shipping($package = []) {
+        // Check if API is configured
+        if (!$this->api || !$this->api->is_configured()) {
+            return;
+        }
+
+        $destination = $package['destination'] ?? [];
+        $dest_country = strtoupper((string) ($destination['country'] ?? ''));
+        $dest_postcode = trim((string) ($destination['postcode'] ?? ''));
+
+        // Canada and the US are rated by postal code: wait for one rather than quoting
+        // (or showing a fallback price) for an address that is not finished yet.
+        if (in_array($dest_country, ['CA', 'US'], true) && $dest_postcode === '') {
+            return;
+        }
+        if ($dest_postcode === '' && trim((string) ($destination['city'] ?? '')) === '') {
+            return;
+        }
+
+        // Get origin address
+        $from_address = $this->get_origin_address();
+
+        // A store with no usable ship-from address is misconfigured, not offline:
+        // show nothing rather than a price that cannot be booked.
+        if (empty($from_address['postal'])) {
+            $this->log_warning('rates.skipped', 'No ship-from postal code is configured.');
+            return;
+        }
+
+        $cache_key = $this->get_cache_key($package);
+        $cached_rates = get_transient($cache_key);
+
+        if (is_array($cached_rates)) {
+            $this->add_rates_from_api($cached_rates);
+            return;
+        }
+
+        // A recent outage for this same request: show the fallback without waiting
+        // on the API again for every address keystroke.
+        if (get_transient($cache_key . '_down')) {
+            $this->add_fallback_rate();
+            return;
+        }
+
+        $rates = $this->api->get_rates($package, $from_address, $this->get_enabled_carriers());
+
+        if (is_wp_error($rates)) {
+            $data = $rates->get_error_data();
+            $status = is_array($data) ? (int) ($data['status'] ?? 0) : 0;
+            $this->log_warning('rates.error', $rates->get_error_message());
+
+            // Network failures and server errors mean "unreachable": fallback. A 4xx
+            // means this cart or destination cannot be shipped: no rate at all.
+            if ($rates->get_error_code() !== 'no_items' && ($status === 0 || $status >= 500)) {
+                set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
+                $this->add_fallback_rate();
+            }
+            return;
+        }
+
+        // Cache for 15 minutes; "no carrier serves this" is a real answer too, cached
+        // for 5 minutes.
+        set_transient($cache_key, $rates, (empty($rates) ? 5 : 15) * MINUTE_IN_SECONDS);
+
+        // Add rates to WooCommerce
+        $this->add_rates_from_api($rates);
+    }
+
+    /**
+     * Carriers selected in settings. Empty means every carrier on the account.
+     *
+     * @return string[]
+     */
+    private function get_enabled_carriers(): array {
+        $carriers = $this->get_option('carriers', []);
+        return is_array($carriers) ? array_values(array_filter(array_map('strval', $carriers))) : [];
+    }
+
+    /**
+     * Add rates from API response
+     */
+    private function add_rates_from_api(array $rates) {
+        if (empty($rates)) {
+            return;
+        }
+
+        // Never show an account billed in one currency as prices in another.
+        $store_currency = strtoupper(get_woocommerce_currency());
+        $rate_currency = strtoupper((string) ($rates[0]['currency'] ?? ''));
+        if ($rate_currency !== '' && $rate_currency !== $store_currency) {
+            update_option(self::CURRENCY_MISMATCH_OPTION, ['store' => $store_currency, 'account' => $rate_currency], false);
+            $this->log_warning('rates.currency_mismatch', sprintf('Store currency %s, account currency %s; no rates shown.', $store_currency, $rate_currency));
+            return;
+        }
+        if ($rate_currency !== '' && get_option(self::CURRENCY_MISMATCH_OPTION)) {
+            delete_option(self::CURRENCY_MISMATCH_OPTION);
+        }
+
+        $enabled_carriers = $this->get_enabled_carriers();
+        $rate_display = $this->get_option('rate_display', 'all');
+        $max_rates = intval($this->get_option('max_rates', 5));
+        $show_delivery = $this->get_option('show_delivery_time', 'yes') === 'yes';
+        $show_carrier = $this->get_option('show_carrier_logo', 'yes') === 'yes';
+        $handling_fee = floatval($this->get_option('handling_fee', 0));
+        $handling_percent = floatval($this->get_option('handling_fee_percent', 0));
+
+        // Customer pricing: pass the discount through (default) or keep the margin.
+        // Mirrors the Shopify app's `pass_savings` flag so both surfaces behave the
+        // same: ON => customer sees our discounted commercial rate; OFF => customer
+        // sees full retail and the merchant keeps the retail-minus-commercial margin.
+        // Either way the merchant is billed the commercial rate at booking.
+        $pass_savings = ($this->get_option('pass_savings', 'yes') === 'yes');
+
+        // Filter by enabled carriers (empty = all)
+        if (!empty($enabled_carriers)) {
+            $rates = array_filter($rates, static function ($rate) use ($enabled_carriers) {
+                return in_array(strtolower((string) $rate['courier_code']), $enabled_carriers, true);
+            });
+        }
+
+        // Price each rate as the customer will see it, then sort and filter on that.
+        foreach ($rates as &$rate) {
+            // Pre-tax: WooCommerce taxes the shipping line itself (calc_tax below).
+            $base = $pass_savings
+                ? ($rate['price_before_tax'] ?? $rate['price'] ?? $rate['retail_price'])
+                : ($rate['retail_price_before_tax'] ?? $rate['retail_price'] ?? $rate['price']);
+            // Merchant markup % first, then the flat handling fee — the same order as
+            // the Shopify connector (EcommerceRatePricer::applyMerchantMarkup). Prepaid US
+            // duty is a pass-through, not shipping: it is added after the markup.
+            $duty = (float) ($rate['duty'] ?? 0);
+            $cost = ((float) $base - $duty) * (1 + $handling_percent / 100) + $handling_fee + $duty;
+            $rate['display_cost'] = round($cost, wc_get_price_decimals());
+        }
+        unset($rate);
+
+        usort($rates, static function ($a, $b) {
+            return $a['display_cost'] <=> $b['display_cost'];
+        });
+
+        // Apply rate display filter
+        $rates = match($rate_display) {
+            'cheapest' => array_slice($rates, 0, 1),
+            'cheapest_per_carrier' => $this->get_cheapest_per_carrier($rates),
+            default => $rates,
+        };
+
+        // Apply max rates limit (after other filters, rates already sorted by price)
+        if ($max_rates > 0 && count($rates) > $max_rates) {
+            $rates = array_slice($rates, 0, $max_rates);
+        }
+
+        foreach ($rates as $rate) {
+            // Build label
+            $label = (string) $rate['service_name'];
+            if ($show_carrier) {
+                $label = $rate['courier_name'] . ' - ' . $label;
+            }
+            if (($rate['duty_status'] ?? '') === 'included' && (float) ($rate['duty'] ?? 0) > 0) {
+                $label .= ' ' . __('(includes US duties & taxes)', 'sure-as-ship-for-woocommerce');
+            }
+            if ($show_delivery) {
+                $delivery_label = self::delivery_estimate_label($rate);
+                if ($delivery_label !== '') {
+                    $label .= sprintf(' (%s)', $delivery_label);
+                }
+            }
+
+            $this->add_rate([
+                'id' => $this->get_rate_id(strtolower($rate['courier_code'] . '_' . $rate['service_code'])),
+                'label' => $label,
+                'cost' => $rate['display_cost'],
+                'calc_tax' => 'per_order',
+                'meta_data' => [
+                    self::RATE_META_KEY => [
+                        'courier_code' => $rate['courier_code'],
+                        'courier_name' => $rate['courier_name'],
+                        'service_code' => $rate['service_code'],
+                        'service_name' => $rate['service_name'],
+                        'price' => $rate['price'],
+                        'price_before_tax' => $rate['price_before_tax'] ?? $rate['price'],
+                        'duty' => $rate['duty'] ?? 0,
+                        'currency' => $rate['currency'] ?? '',
+                        'breakdown' => $rate['breakdown'] ?? null,
+                    ],
+                ],
+            ]);
+        }
+    }
+
+    /**
+     * Get cheapest rate per carrier (input already sorted by customer price)
+     */
+    private function get_cheapest_per_carrier(array $rates): array {
+        $per_carrier = [];
+        foreach ($rates as $rate) {
+            $carrier = $rate['courier_code'];
+            if (!isset($per_carrier[$carrier])) {
+                $per_carrier[$carrier] = $rate;
+            }
+        }
+        return array_values($per_carrier);
+    }
+
+    /**
+     * Add fallback rate
+     */
+    private function add_fallback_rate() {
+        if ($this->get_option('fallback_enabled', 'yes') !== 'yes') {
+            return;
+        }
+
+        $this->add_rate([
+            'id' => $this->get_rate_id('fallback'),
+            'label' => $this->get_option('fallback_label', __('Standard Shipping', 'sure-as-ship-for-woocommerce')),
+            'cost' => floatval($this->get_option('fallback_cost', 15)),
+            'calc_tax' => 'per_order',
+        ]);
+    }
+
+    /**
+     * Get origin address (uses default origin location)
+     */
+    private function get_origin_address(): array {
+        $origin = self::get_default_origin();
+
+        return [
+            'name' => ($origin['name'] ?? '') ?: get_bloginfo('name'),
+            'company' => $origin['company'] ?? '',
+            'address1' => $origin['address1'] ?? '',
+            'address2' => $origin['address2'] ?? '',
+            'city' => $origin['city'] ?? '',
+            'province' => $origin['province'] ?? '',
+            'postal' => $origin['postal'] ?? '',
+            // Missing country on a configured origin means CA — never the WP store's
+            // base country, which the origin-country policy would reject wholesale.
+            'country' => ($origin['country'] ?? '') ?: 'CA',
+            'phone' => $origin['phone'] ?? '',
+            // Origin residential drives the carrier residential pickup surcharge.
+            'residential' => !empty($origin['residential']),
+        ];
+    }
+
+    /**
+     * Human delivery estimate for a rate label.
+     *
+     * Prefers the carrier's REAL delivery date (estimated_delivery_date), which the
+     * SureAsShip API computes with the carrier cutoff, the origin province's timezone,
+     * and Canadian statutory holidays. Falls back to the plain transit-day COUNT when
+     * no date is available — we never fabricate a calendar date locally.
+     *
+     * @param array $rate One rate row from the SureAsShip API response.
+     * @return string e.g. "arrives Monday, Jan 24", "2 business days", or '' when unknown.
+     */
+    public static function delivery_estimate_label(array $rate): string {
+        $eta = trim((string) ($rate['estimated_delivery_date'] ?? ''));
+        if ($eta !== '') {
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', substr($eta, 0, 10), wp_timezone());
+            if ($date instanceof DateTimeImmutable) {
+                $today = new DateTimeImmutable('today', wp_timezone());
+                $diff = (int) $today->diff($date)->days;
+                // Show the weekday for near dates, bare date otherwise. Noon avoids any
+                // day shift when the timestamp is formatted back in the site timezone.
+                $fmt = ($diff <= 7) ? 'l, M j' : 'M j';
+                /* translators: %s: localized delivery date, e.g. "Monday, Jan 24" */
+                return sprintf(__('arrives %s', 'sure-as-ship-for-woocommerce'), wp_date($fmt, $date->getTimestamp() + 12 * HOUR_IN_SECONDS));
+            }
+        }
+
+        $transit = (int) ($rate['transit_days'] ?? 0);
+        if ($transit > 0) {
+            return sprintf(
+                /* translators: %d: number of business days in transit */
+                _n('%d business day', '%d business days', $transit, 'sure-as-ship-for-woocommerce'),
+                $transit
+            );
+        }
+
+        return '';
+    }
+
+    /**
+     * Cache key for a rate request.
+     *
+     * Varies on everything that changes the quote: the account (key fingerprint),
+     * origin, destination (including company, which drives residential pricing),
+     * every product's weight and dimensions, and the rating settings. Hashed so it
+     * always fits the transient name limit. The shipping cache version is included
+     * so WooCommerce's own "clear shipping cache" also clears these.
+     */
+    private function get_cache_key(array $package): string {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        $dest = $package['destination'] ?? [];
+
+        $parts = [
+            $this->api->key_fingerprint(),
+            wp_json_encode($this->get_origin_address()),
+            strtoupper((string) ($dest['postcode'] ?? '')),
+            $dest['country'] ?? '',
+            $dest['state'] ?? '',
+            strtolower(trim((string) ($dest['city'] ?? ''))),
+            (trim((string) ($dest['company'] ?? '')) !== '') ? 'biz' : 'res',
+            wp_json_encode([
+                $settings['carriers'] ?? null,
+                $settings['packing_method'] ?? null,
+                $settings['boxes'] ?? null,
+                $settings['default_weight'] ?? null,
+                $settings['default_dimensions'] ?? null,
+                $settings['accessorial_signature'] ?? null,
+                $settings['accessorial_saturday'] ?? null,
+                $settings['accessorial_hold'] ?? null,
+            ]),
+            get_option('woocommerce_weight_unit'),
+            get_option('woocommerce_dimension_unit'),
+            WC_Cache_Helper::get_transient_version('shipping'),
+        ];
+
+        foreach (($package['contents'] ?? []) as $item) {
+            $product = $item['data'] ?? null;
+            if (!$product) {
+                continue;
+            }
+            $parts[] = implode(':', [
+                $product->get_id(),
+                $item['quantity'] ?? 1,
+                $product->get_weight(),
+                $product->get_length(),
+                $product->get_width(),
+                $product->get_height(),
+            ]);
+        }
+
+        return 'sureasship_rates_' . md5(implode('|', $parts));
+    }
+
+    /**
+     * Write a warning to the WooCommerce log (source "sureasship").
+     */
+    private function log_warning(string $event, string $message): void {
+        if (function_exists('wc_get_logger')) {
+            wc_get_logger()->warning($event . ': ' . $message, ['source' => 'sureasship']);
+        }
+    }
+}

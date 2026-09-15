@@ -1,0 +1,652 @@
+/**
+ * Sure As Ship for WooCommerce — admin scripts.
+ *
+ * Every value that came from the API or from the merchant is inserted with
+ * .text() / .val() / .attr(), never concatenated into HTML.
+ */
+(function ($) {
+    'use strict';
+
+    var i18n = (window.sureasship && window.sureasship.i18n) || {};
+
+    function t(key, fallback) {
+        return i18n[key] || fallback || '';
+    }
+
+    function format(template) {
+        var args = Array.prototype.slice.call(arguments, 1);
+        var auto = 0;
+        return String(template).replace(/%(?:(\d+)\$)?[sd]/g, function (match, position) {
+            var index = position ? parseInt(position, 10) - 1 : auto++;
+            return args[index] !== undefined ? String(args[index]) : '';
+        });
+    }
+
+    function errorMessage(response) {
+        return (response && response.data && response.data.message) || t('error', 'An error occurred. Please try again.');
+    }
+
+    var SureAsShip = {
+        selectedRate: null,
+        currentOrderId: null,
+        currentOriginId: null,
+        lastFocus: null,
+
+        init: function () {
+            this.bindEvents();
+            this.addApiKeyToggle();
+        },
+
+        bindEvents: function () {
+            $(document).on('click', '.sureasship-test-connection', this.testConnection.bind(this));
+            $(document).on('click', '.sureasship-book-shipment', this.bookShipment.bind(this));
+            $(document).on('click', '.sureasship-void-shipment', this.voidShipment.bind(this));
+            $(document).on('click', '.sureasship-get-quote', this.getQuote.bind(this));
+
+            $(document).on('click', '.sureasship-modal-close, .sureasship-modal-cancel', this.closeModal.bind(this));
+            $(document).on('click', '.sureasship-modal', this.handleModalBackdropClick.bind(this));
+            $(document).on('keydown', this.handleModalKeydown.bind(this));
+            $(document).on('change', 'input[name="sureasship_rate"]', this.selectRate.bind(this));
+            $(document).on('click', '.sureasship-confirm-booking', this.confirmBooking.bind(this));
+
+            $(document).on('click', '.sureasship-add-box', this.addBox.bind(this));
+            $(document).on('click', '.sureasship-delete-box', this.deleteBox.bind(this));
+            $(document).on('click', '.sureasship-reset-boxes', this.addCarrierBoxes.bind(this));
+            $(document).on('change', '.sureasship-check-all', this.toggleAllBoxes.bind(this));
+
+            $(document).on('click', '.sureasship-add-origin', this.addOrigin.bind(this));
+            $(document).on('click', '.sureasship-delete-origin', this.deleteOrigin.bind(this));
+            $(document).on('click', '.sureasship-toggle-origin', this.toggleOrigin.bind(this));
+            $(document).on('input', '.sureasship-origin-name-input', this.updateOriginTitle.bind(this));
+            $(document).on('change', '.sureasship-set-default-origin', this.setDefaultOrigin.bind(this));
+
+            $(document).on('change', '#sureasship_origin_id', this.onOriginChange.bind(this));
+
+            $(document).on('click', '.sureasship-create-return-label', this.createReturn.bind(this, 'label'));
+            $(document).on('click', '.sureasship-create-return-qr', this.createReturn.bind(this, 'qr'));
+
+            $(document).on('click', '.sureasship-toggle-breakdown', this.toggleBreakdown.bind(this));
+        },
+
+        post: function (action, data) {
+            return $.ajax({
+                url: window.sureasship.ajax_url,
+                type: 'POST',
+                data: $.extend({ action: action, nonce: window.sureasship.nonce }, data || {})
+            });
+        },
+
+        setBusy: function ($button, label) {
+            $button.prop('disabled', true).attr('aria-busy', 'true').text(label);
+        },
+
+        clearBusy: function ($button, label) {
+            $button.prop('disabled', false).removeAttr('aria-busy').text(label);
+        },
+
+        // ==================
+        // Settings: connection
+        // ==================
+
+        testConnection: function (e) {
+            e.preventDefault();
+
+            var $button = $(e.currentTarget);
+            var $result = $button.siblings('.sureasship-connection-result');
+            var apiKey = $('input[id$="sureasship_api_key"]').val() || '';
+
+            this.setBusy($button, t('testing', 'Testing...'));
+            $result.removeClass('success error').empty();
+            $button.siblings('.sureasship-connection-warning').remove();
+
+            this.post('sureasship_test_connection', { api_key: apiKey })
+                .done(function (response) {
+                    if (response.success) {
+                        $result.addClass('success').text(response.data.message);
+                        if (response.data.warning) {
+                            var $warning = $('<div class="sureasship-connection-warning"></div>');
+                            $warning.append(document.createTextNode(response.data.warning.message + ' '));
+                            $('<a target="_blank" rel="noopener noreferrer"></a>')
+                                .attr('href', response.data.warning.url)
+                                .text(response.data.warning.link_text)
+                                .appendTo($warning);
+                            $result.after($warning);
+                        }
+                    } else {
+                        $result.addClass('error').text(errorMessage(response));
+                    }
+                })
+                .fail(function () {
+                    $result.addClass('error').text(t('error'));
+                })
+                .always(function () {
+                    SureAsShip.clearBusy($button, t('test_connection', 'Test Connection'));
+                });
+        },
+
+        addApiKeyToggle: function () {
+            var $field = $('input[id$="sureasship_api_key"]').filter('[type="password"]');
+            if (!$field.length) {
+                return;
+            }
+
+            var $btn = $('<button type="button" class="button button-small sureasship-toggle-key"></button>')
+                .text(t('show', 'Show'))
+                .attr('aria-label', t('show_key', 'Show API key'))
+                .attr('aria-pressed', 'false');
+
+            $btn.on('click', function () {
+                var showing = $field.attr('type') === 'text';
+                $field.attr('type', showing ? 'password' : 'text');
+                $btn.text(showing ? t('show', 'Show') : t('hide', 'Hide')).attr('aria-pressed', showing ? 'false' : 'true');
+            });
+
+            $field.after($btn);
+        },
+
+        // ==================
+        // Order screen: booking
+        // ==================
+
+        bookShipment: function (e) {
+            e.preventDefault();
+
+            var $button = $(e.currentTarget);
+            var orderId = $button.data('order-id');
+            var originId = $('#sureasship_origin_id').val() || '';
+
+            if (!orderId) {
+                window.alert(t('error'));
+                return;
+            }
+
+            this.confirmOriginChange(orderId, originId, function () {
+                SureAsShip.setBusy($button, t('booking', 'Booking shipment...'));
+                $button.closest('.sureasship-meta-box').addClass('sureasship-loading');
+
+                SureAsShip.post('sureasship_book_shipment', { order_id: orderId, origin_id: originId })
+                    .done(function (response) {
+                        if (response.success) {
+                            window.location.reload();
+                            return;
+                        }
+                        window.alert(errorMessage(response));
+                        SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
+                        $button.closest('.sureasship-meta-box').removeClass('sureasship-loading');
+                    })
+                    .fail(function () {
+                        window.alert(t('error'));
+                        SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
+                        $button.closest('.sureasship-meta-box').removeClass('sureasship-loading');
+                    });
+            });
+        },
+
+        voidShipment: function (e) {
+            e.preventDefault();
+
+            if (!window.confirm(t('confirm_void', 'Void this shipment?'))) {
+                return;
+            }
+
+            var $button = $(e.currentTarget);
+            var orderId = $button.data('order-id');
+
+            this.setBusy($button, t('voiding', 'Voiding shipment...'));
+
+            this.post('sureasship_void_shipment', { order_id: orderId })
+                .done(function (response) {
+                    if (response.success) {
+                        window.location.reload();
+                        return;
+                    }
+                    window.alert(errorMessage(response));
+                    SureAsShip.clearBusy($button, t('void_shipment', 'Void Shipment'));
+                })
+                .fail(function () {
+                    window.alert(t('error'));
+                    SureAsShip.clearBusy($button, t('void_shipment', 'Void Shipment'));
+                });
+        },
+
+        getQuote: function (e) {
+            e.preventDefault();
+
+            var self = this;
+            var $button = $(e.currentTarget);
+            var orderId = $button.data('order-id');
+            var label = $button.text();
+
+            self.currentOrderId = orderId;
+            self.selectedRate = null;
+            self.currentOriginId = $('#sureasship_origin_id').val() || '';
+            self.lastFocus = $button;
+
+            var $modal = $('#sureasship-quote-modal');
+            $modal.removeClass('sureasship-hidden');
+            $modal.find('.sureasship-loading-state').removeClass('sureasship-hidden');
+            $modal.find('.sureasship-quote-result, .sureasship-error-state').addClass('sureasship-hidden');
+            $modal.find('.sureasship-confirm-booking').prop('disabled', true);
+            $modal.find('.sureasship-modal-close').trigger('focus');
+
+            self.setBusy($button, t('getting_quote', 'Getting rates...'));
+
+            self.post('sureasship_get_quote', { order_id: orderId, origin_id: self.currentOriginId })
+                .done(function (response) {
+                    if (response.success) {
+                        self.displayQuoteResult(response.data);
+                    } else {
+                        self.displayQuoteError(errorMessage(response));
+                    }
+                })
+                .fail(function () {
+                    self.displayQuoteError(t('error'));
+                })
+                .always(function () {
+                    SureAsShip.clearBusy($button, label);
+                });
+        },
+
+        displayQuoteResult: function (data) {
+            var $modal = $('#sureasship-quote-modal');
+            var $ratesList = $modal.find('.sureasship-rates').empty();
+
+            $modal.find('.sureasship-loading-state').addClass('sureasship-hidden');
+            $modal.find('.sureasship-quote-result').removeClass('sureasship-hidden');
+            $modal.find('.sureasship-package-summary').text(data.package_summary || '');
+
+            if (!data.rates || !data.rates.length) {
+                $('<p class="sureasship-no-rates"></p>').text(t('no_rates')).appendTo($ratesList);
+                return;
+            }
+
+            data.rates.forEach(function (rate, index) {
+                var id = 'sureasship-rate-' + index;
+                var $option = $('<div class="sureasship-rate-option"></div>');
+                var $radio = $('<input type="radio" name="sureasship_rate">')
+                    .attr('id', id)
+                    .val(String(index))
+                    .data('rate', rate);
+                var $label = $('<label class="sureasship-rate-details"></label>').attr('for', id);
+                var service = rate.courier_name + ' - ' + rate.service_name + (rate.delivery_text ? ' (' + rate.delivery_text + ')' : '');
+
+                $('<span class="sureasship-rate-service"></span>').text(service).appendTo($label);
+                $('<span class="sureasship-rate-price"></span>').text(rate.price_text).appendTo($label);
+
+                $option.append($radio, $label).appendTo($ratesList);
+            });
+
+            $ratesList.find('input').first().trigger('focus');
+        },
+
+        displayQuoteError: function (message) {
+            var $modal = $('#sureasship-quote-modal');
+            $modal.find('.sureasship-loading-state').addClass('sureasship-hidden');
+            $modal.find('.sureasship-error-state').removeClass('sureasship-hidden');
+            $modal.find('.sureasship-error-message').text(message);
+        },
+
+        selectRate: function (e) {
+            var $radio = $(e.currentTarget);
+            $('.sureasship-rate-option').removeClass('selected');
+            $radio.closest('.sureasship-rate-option').addClass('selected');
+            this.selectedRate = $radio.data('rate');
+            $('.sureasship-confirm-booking').prop('disabled', false);
+        },
+
+        confirmBooking: function (e) {
+            e.preventDefault();
+
+            if (!this.selectedRate || !this.currentOrderId) {
+                window.alert(t('error'));
+                return;
+            }
+
+            var self = this;
+            var $button = $(e.currentTarget);
+            var $content = $('#sureasship-quote-modal .sureasship-modal-content');
+
+            self.setBusy($button, t('booking', 'Booking shipment...'));
+            $content.addClass('sureasship-loading');
+
+            self.post('sureasship_book_with_service', {
+                order_id: self.currentOrderId,
+                courier_code: self.selectedRate.courier_code,
+                service_code: self.selectedRate.service_code,
+                service_name: self.selectedRate.service_name,
+                origin_id: self.currentOriginId || ''
+            })
+                .done(function (response) {
+                    if (response.success) {
+                        window.location.reload();
+                        return;
+                    }
+                    window.alert(errorMessage(response));
+                    SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
+                    $content.removeClass('sureasship-loading');
+                })
+                .fail(function () {
+                    window.alert(t('error'));
+                    SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
+                    $content.removeClass('sureasship-loading');
+                });
+        },
+
+        closeModal: function () {
+            $('#sureasship-quote-modal').addClass('sureasship-hidden');
+            this.selectedRate = null;
+            this.currentOrderId = null;
+            this.currentOriginId = null;
+            if (this.lastFocus) {
+                this.lastFocus.trigger('focus');
+                this.lastFocus = null;
+            }
+        },
+
+        handleModalBackdropClick: function (e) {
+            if ($(e.target).hasClass('sureasship-modal')) {
+                this.closeModal();
+            }
+        },
+
+        handleModalKeydown: function (e) {
+            var $modal = $('#sureasship-quote-modal');
+            if (!$modal.length || $modal.hasClass('sureasship-hidden')) {
+                return;
+            }
+            if (e.key === 'Escape') {
+                this.closeModal();
+                return;
+            }
+            if (e.key !== 'Tab') {
+                return;
+            }
+            var $focusable = $modal.find('button:not(:disabled), input:not(:disabled), a[href]').filter(':visible');
+            if (!$focusable.length) {
+                return;
+            }
+            var first = $focusable.get(0);
+            var last = $focusable.get($focusable.length - 1);
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        },
+
+        // ==================
+        // Order screen: origin change
+        // ==================
+
+        onOriginChange: function (e) {
+            var $select = $(e.currentTarget);
+            var $warning = $('.sureasship-origin-warning');
+
+            if ($select.val() !== String($select.data('default-origin'))) {
+                if (!$warning.length) {
+                    $('<p class="sureasship-origin-warning" role="status"></p>')
+                        .text(t('origin_warning'))
+                        .insertAfter($select.closest('.sureasship-origin-selector'));
+                }
+            } else {
+                $warning.remove();
+            }
+        },
+
+        confirmOriginChange: function (orderId, originId, callback) {
+            var $select = $('#sureasship_origin_id');
+            var defaultId = $select.length ? String($select.data('default-origin')) : '';
+
+            if (!$select.length || !originId || originId === defaultId) {
+                callback();
+                return;
+            }
+
+            this.post('sureasship_compare_origin_rates', {
+                order_id: orderId,
+                new_origin_id: originId,
+                default_origin_id: defaultId
+            })
+                .done(function (response) {
+                    if (!response.success) {
+                        if (window.confirm(t('origin_changed_simple'))) {
+                            callback();
+                        }
+                        return;
+                    }
+                    var data = response.data;
+                    var lines = [format(t('origin_changed'), data.default_origin_name, data.new_origin_name)];
+                    if (data.default_rate && data.new_rate) {
+                        lines.push(data.rate_changed ? format(t('rate_changed'), data.default_rate, data.new_rate) : t('rate_same'));
+                    } else if (data.rate_changed) {
+                        lines.push(t('origin_changed_simple'));
+                    }
+                    lines.push(format(t('proceed_from'), data.new_origin_name));
+                    if (window.confirm(lines.join('\n\n'))) {
+                        callback();
+                    }
+                })
+                .fail(function () {
+                    if (window.confirm(t('origin_changed_simple'))) {
+                        callback();
+                    }
+                });
+        },
+
+        // ==================
+        // Order screen: returns
+        // ==================
+
+        createReturn: function (type, e) {
+            e.preventDefault();
+
+            if (!window.confirm(t('confirm_return'))) {
+                return;
+            }
+
+            var $button = $(e.currentTarget);
+            var label = $button.text();
+
+            this.setBusy($button, t('creating', 'Creating...'));
+
+            this.post(type === 'qr' ? 'sureasship_create_return_qr' : 'sureasship_create_return_label', {
+                order_id: $button.data('order-id'),
+                shipment_id: $button.data('shipment-id')
+            })
+                .done(function (response) {
+                    if (response.success) {
+                        window.location.reload();
+                        return;
+                    }
+                    window.alert(errorMessage(response));
+                    SureAsShip.clearBusy($button, label);
+                })
+                .fail(function () {
+                    window.alert(t('error'));
+                    SureAsShip.clearBusy($button, label);
+                });
+        },
+
+        toggleBreakdown: function (e) {
+            e.preventDefault();
+
+            var $toggle = $(e.currentTarget);
+            var $details = $toggle.siblings('.sureasship-breakdown-details');
+            var expanded = $toggle.attr('aria-expanded') === 'true';
+
+            $details.toggleClass('sureasship-hidden', expanded);
+            $toggle.attr('aria-expanded', expanded ? 'false' : 'true');
+            $toggle.find('.dashicons')
+                .toggleClass('dashicons-arrow-down-alt2', expanded)
+                .toggleClass('dashicons-arrow-up-alt2', !expanded);
+        },
+
+        // ==================
+        // Settings: boxes
+        // ==================
+
+        newBoxRow: function () {
+            var $table = $('#sureasship-boxes-list');
+            var index = $table.find('tr').length;
+            var template = $('#sureasship-box-row-template').html();
+            return $(template.replace(/\{\{INDEX\}\}/g, index));
+        },
+
+        addBox: function (e) {
+            e.preventDefault();
+            var $row = this.newBoxRow();
+            $('#sureasship-boxes-list').append($row);
+            $row.find('input[type="text"]').first().trigger('focus');
+        },
+
+        deleteBox: function (e) {
+            e.preventDefault();
+
+            var $row = $(e.currentTarget).closest('tr');
+            var boxName = $row.find('input[name*="[name]"]').val() || t('this_box', 'this box');
+
+            if (window.confirm(format(t('confirm_delete_box', 'Delete "%s"?'), boxName))) {
+                $row.remove();
+                SureAsShip.reindex('#sureasship-boxes-list tr', /woocommerce_sureasship_boxes\[\d+\]/, 'woocommerce_sureasship_boxes');
+                $('.sureasship-add-box').trigger('focus');
+            }
+        },
+
+        addCarrierBoxes: function (e) {
+            e.preventDefault();
+
+            var self = this;
+            var carrierBoxes = [];
+            try {
+                carrierBoxes = JSON.parse($('#sureasship-default-boxes').text());
+            } catch (err) {
+                window.alert(t('error'));
+                return;
+            }
+
+            var existing = {};
+            $('#sureasship-boxes-list input[name*="[id]"]').each(function () {
+                existing[$(this).val()] = true;
+            });
+
+            carrierBoxes.forEach(function (box) {
+                if (existing[box.id]) {
+                    return;
+                }
+                var $row = self.newBoxRow();
+                $row.find('input[name*="[name]"]').val(box.name);
+                $row.find('input[name*="[id]"]').val(box.id);
+                $row.find('input[name*="[length]"]').val(box.length);
+                $row.find('input[name*="[width]"]').val(box.width);
+                $row.find('input[name*="[height]"]').val(box.height);
+                $row.find('input[name*="[max_weight]"]').val(box.max_weight);
+                // Offered, not chosen: the merchant ticks the boxes they really have.
+                $row.find('input[name*="[enabled]"]').prop('checked', false);
+                $('#sureasship-boxes-list').append($row);
+            });
+
+            window.alert(t('boxes_added'));
+        },
+
+        toggleAllBoxes: function (e) {
+            $('#sureasship-boxes-list input[type="checkbox"]').prop('checked', $(e.currentTarget).prop('checked'));
+        },
+
+        reindex: function (rowSelector, pattern, base) {
+            $(rowSelector).each(function (index) {
+                $(this).attr('data-index', index);
+                $(this).find('input, select').each(function () {
+                    var name = $(this).attr('name');
+                    if (name) {
+                        $(this).attr('name', name.replace(pattern, base + '[' + index + ']'));
+                    }
+                });
+            });
+        },
+
+        // ==================
+        // Settings: origin locations
+        // ==================
+
+        addOrigin: function (e) {
+            e.preventDefault();
+
+            var $list = $('#sureasship-origins-list');
+            var index = $list.find('.sureasship-origin-card').length;
+            var template = $('#sureasship-origin-template').html();
+            var $card = $(template.replace(/\{\{INDEX\}\}/g, index));
+
+            $list.append($card);
+            $card.find('.sureasship-origin-name-input').trigger('focus');
+        },
+
+        deleteOrigin: function (e) {
+            e.preventDefault();
+
+            var $card = $(e.currentTarget).closest('.sureasship-origin-card');
+
+            if ($('#sureasship-origins-list .sureasship-origin-card').length <= 1) {
+                window.alert(t('need_one_location'));
+                return;
+            }
+            if ($card.hasClass('is-default')) {
+                window.alert(t('cannot_delete_default'));
+                return;
+            }
+
+            var name = $card.find('.sureasship-origin-name-input').val() || t('this_location', 'this location');
+            if (window.confirm(format(t('confirm_delete_location', 'Delete "%s"?'), name))) {
+                $card.remove();
+                SureAsShip.reindex('#sureasship-origins-list .sureasship-origin-card', /sureasship_origins\[\d+\]/, 'sureasship_origins');
+                $('.sureasship-add-origin').trigger('focus');
+            }
+        },
+
+        toggleOrigin: function (e) {
+            e.preventDefault();
+
+            var $toggle = $(e.currentTarget);
+            var $body = $toggle.closest('.sureasship-origin-card').find('.sureasship-origin-body');
+            var expanded = $toggle.attr('aria-expanded') === 'true';
+
+            $body.toggleClass('sureasship-hidden', expanded);
+            $toggle.attr('aria-expanded', expanded ? 'false' : 'true');
+            $toggle.find('.dashicons')
+                .toggleClass('dashicons-arrow-down-alt2', expanded)
+                .toggleClass('dashicons-arrow-up-alt2', !expanded);
+        },
+
+        updateOriginTitle: function (e) {
+            var $input = $(e.currentTarget);
+            $input.closest('.sureasship-origin-card').find('.sureasship-origin-name').text($input.val() || t('location', 'Location'));
+        },
+
+        setDefaultOrigin: function (e) {
+            var $checkbox = $(e.currentTarget);
+            if (!$checkbox.prop('checked')) {
+                return;
+            }
+
+            var $card = $checkbox.closest('.sureasship-origin-card');
+
+            $('#sureasship-origins-list .sureasship-origin-card').each(function () {
+                $(this).removeClass('is-default');
+                $(this).find('input[name*="[is_default]"]').val('0');
+                $(this).find('.sureasship-default-badge').remove();
+                $(this).find('.sureasship-set-default-origin').not($checkbox).prop('checked', false).closest('.form-field').removeClass('sureasship-hidden');
+            });
+
+            $card.addClass('is-default');
+            $card.find('input[name*="[is_default]"]').val('1');
+            $('<span class="sureasship-default-badge"></span>').text(t('default', 'Default')).prependTo($card.find('.sureasship-origin-title'));
+            $checkbox.closest('.form-field').addClass('sureasship-hidden');
+        }
+    };
+
+    $(function () {
+        SureAsShip.init();
+    });
+
+})(jQuery);

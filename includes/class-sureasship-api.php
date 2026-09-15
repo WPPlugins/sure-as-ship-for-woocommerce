@@ -1,0 +1,914 @@
+<?php
+/**
+ * SureAsShip API Client
+ *
+ * Handles all communication with the SureAsShip E-Commerce API
+ * Uses API key authentication (Bearer token)
+ *
+ * @package SureAsShip_WooCommerce
+ */
+
+defined('ABSPATH') || exit;
+
+class SureAsShip_API {
+
+    /**
+     * Production API URL (hardcoded - end users always use production)
+     */
+    private const PRODUCTION_API_URL = 'https://sureasship.com/api/ecommerce/v1';
+
+    /**
+     * API base URL (E-Commerce API)
+     */
+    private $api_url;
+
+    /**
+     * API key (sas_live_xxx or sas_test_xxx)
+     */
+    private $api_key;
+
+    /**
+     * Test mode
+     */
+    private $test_mode;
+
+    /**
+     * Constructor
+     */
+    public function __construct() {
+        $this->load_settings();
+    }
+
+    /**
+     * Load settings from WooCommerce
+     */
+    private function load_settings() {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+
+        // API URL is hardcoded for production use
+        // Developers can override via filter: add_filter('sureasship_api_url', fn() => 'http://sureasship.test/api/ecommerce/v1');
+        $this->api_url = apply_filters('sureasship_api_url', self::PRODUCTION_API_URL);
+        $this->api_key = $settings['api_key'] ?? '';
+        $this->test_mode = ($settings['test_mode'] ?? 'no') === 'yes';
+    }
+
+    /**
+     * Use a different API key for this client (e.g. to test a key the merchant has
+     * typed but not saved yet).
+     */
+    public function set_api_key(string $api_key): void {
+        $this->api_key = trim($api_key);
+    }
+
+    /**
+     * Whether a string is a well-formed Sure As Ship API key.
+     */
+    public static function is_valid_key_format(string $api_key): bool {
+        return (bool) preg_match('/^sas_(live|test)_[a-f0-9]{32}$/', $api_key);
+    }
+
+    /**
+     * Whether the configured key is a test (sandbox) key.
+     */
+    public function is_test_key(): bool {
+        return strpos($this->api_key, 'sas_test_') === 0;
+    }
+
+    /**
+     * Short fingerprint of the configured key, for cache keys (never the key itself).
+     */
+    public function key_fingerprint(): string {
+        return substr(md5($this->api_key), 0, 10);
+    }
+
+    /**
+     * Check if API is configured
+     */
+    public function is_configured(): bool {
+        // API key must start with sas_live_ or sas_test_
+        return self::is_valid_key_format($this->api_key);
+    }
+
+    /**
+     * Make API request
+     *
+     * @param string $method HTTP method
+     * @param string $endpoint API endpoint
+     * @param array $data Request data
+     * @param int $timeout Seconds before giving up. Checkout rating passes a short
+     *                     one so a slow API never stalls the shopper's checkout.
+     * @return array|WP_Error
+     */
+    public function request(string $method, string $endpoint, array $data = [], int $timeout = 30) {
+        $url = $this->api_url . $endpoint;
+
+        // Production Apache on sureasship.com enforces OWASP CRS rule 911100
+        // (REQUEST-METHOD-ENFORCEMENT), which blocks every HTTP method that
+        // is not GET, HEAD, POST, or OPTIONS. A bare PUT, PATCH, or DELETE
+        // gets rewritten to the public 404 page before it ever reaches the
+        // API's PHP handler, so any merchant that triggers void_return (or
+        // any future PUT/PATCH call) would see a cryptic "Unknown API error"
+        // even though the plugin and API are both correct.
+        //
+        // The fix is to tunnel the original method through a POST with an
+        // X-HTTP-Method-Override header. The /api/ecommerce/v1 entrypoint
+        // already unpacks that header back into $_SERVER['REQUEST_METHOD']
+        // before routing, so the API controllers still see a normal DELETE
+        // and nothing above this layer needs to change.
+        $wireMethod = $method;
+        $overrideHeader = null;
+        if (in_array($method, ['PUT', 'PATCH', 'DELETE'], true)) {
+            $wireMethod    = 'POST';
+            $overrideHeader = $method;
+        }
+
+        $args = [
+            'method' => $wireMethod,
+            'timeout' => $timeout,
+            'headers' => [
+                'Content-Type' => 'application/json',
+                'Accept' => 'application/json',
+                'Authorization' => 'Bearer ' . $this->api_key,
+                'User-Agent' => 'SureAsShip-WooCommerce/' . SUREASSHIP_VERSION,
+            ],
+        ];
+
+        if ($overrideHeader !== null) {
+            $args['headers']['X-HTTP-Method-Override'] = $overrideHeader;
+        }
+
+        // Add body for POST/PUT/PATCH. We key off the original $method so
+        // that tunneled PUT/PATCH requests still send their JSON payload,
+        // and we include DELETE too because the API treats a tunneled
+        // DELETE the same as a bare DELETE - no body is needed today, but
+        // future DELETE endpoints might take one.
+        if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE']) && !empty($data)) {
+            $args['body'] = wp_json_encode($data);
+        }
+
+        // Add query params for GET
+        if ($method === 'GET' && !empty($data)) {
+            $url = add_query_arg($data, $url);
+        }
+
+        // Log request in test mode (addresses, names, phones and emails redacted)
+        if ($this->test_mode) {
+            $this->log('API Request', [
+                'method' => $method,
+                'url' => $url,
+                'data' => self::redact($data),
+            ]);
+        }
+
+        // Make request
+        $response = wp_remote_request($url, $args);
+
+        if (is_wp_error($response)) {
+            $this->log('API Error', $response->get_error_message(), 'error');
+            return $response;
+        }
+
+        $status_code = wp_remote_retrieve_response_code($response);
+        $body = wp_remote_retrieve_body($response);
+        $decoded = json_decode($body, true);
+
+        // Log response in test mode
+        if ($this->test_mode) {
+            $this->log('API Response', [
+                'status' => $status_code,
+                'body' => is_array($decoded) ? self::redact($decoded) : substr((string) $body, 0, 500),
+            ]);
+        }
+
+        // Handle errors
+        if ($status_code >= 400) {
+            $error = is_array($decoded) ? ($decoded['error'] ?? null) : null;
+            $error_message = is_array($error) ? ($error['message'] ?? null) : $error;
+            $error_message = $error_message ?? (is_array($decoded) ? ($decoded['message'] ?? null) : null) ?? __('Unknown API error', 'sure-as-ship-for-woocommerce');
+            $error_code = (is_array($error) ? ($error['code'] ?? null) : null) ?? (is_array($decoded) ? ($decoded['code'] ?? null) : null) ?? 'API_ERROR';
+
+            return new WP_Error(
+                'api_error',
+                /* translators: 1: HTTP status code, 2: error message from the Sure As Ship API */
+                sprintf(__('Sure As Ship API error (%1$d): %2$s', 'sure-as-ship-for-woocommerce'), $status_code, (string) $error_message),
+                ['status' => $status_code, 'response' => $decoded, 'code' => $error_code]
+            );
+        }
+
+        // A 2xx that is not JSON is never a real API answer — typically a firewall or
+        // proxy page. Treating it as success would record a booking that never happened.
+        if (!is_array($decoded)) {
+            $this->log('API Error', 'Non-JSON response (HTTP ' . $status_code . ')', 'error');
+            return new WP_Error(
+                'api_invalid_response',
+                __('The Sure As Ship API returned an unexpected response. Please try again.', 'sure-as-ship-for-woocommerce'),
+                ['status' => $status_code]
+            );
+        }
+
+        return $decoded;
+    }
+
+    /**
+     * Fetch a binary document (label PDF, QR image, customs document) with the API
+     * key. Browsers cannot send the key, so the admin downloads through the plugin.
+     *
+     * @param string $endpoint Path under the API base, or an absolute URL on the API host.
+     * @return array{body: string, content_type: string}|WP_Error
+     */
+    public function download(string $endpoint) {
+        if (!$this->is_configured()) {
+            return new WP_Error('not_configured', __('API key not configured.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        $url = $this->resolve_api_url($endpoint);
+        if ($url === null) {
+            return new WP_Error('bad_url', __('Invalid document address.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        $response = wp_remote_get($url, [
+            'timeout' => 30,
+            'headers' => [
+                'Authorization' => 'Bearer ' . $this->api_key,
+                'User-Agent' => 'SureAsShip-WooCommerce/' . SUREASSHIP_VERSION,
+            ],
+        ]);
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $status = wp_remote_retrieve_response_code($response);
+        if ($status !== 200) {
+            return new WP_Error(
+                'download_failed',
+                /* translators: %d: HTTP status code */
+                sprintf(__('Could not download the document (HTTP %d).', 'sure-as-ship-for-woocommerce'), $status)
+            );
+        }
+
+        return [
+            'body' => (string) wp_remote_retrieve_body($response),
+            'content_type' => (string) wp_remote_retrieve_header($response, 'content-type'),
+        ];
+    }
+
+    /**
+     * Turn an API-relative path ("/shipments/1/label"), a site-relative API path
+     * ("/api/ecommerce/v1/returns/1/label") or an absolute API URL into a full URL,
+     * refusing anything that is not on the API host (the key is attached to it).
+     */
+    private function resolve_api_url(string $endpoint): ?string {
+        $base = untrailingslashit($this->api_url);
+        $base_parts = wp_parse_url($base);
+        if (empty($base_parts['host'])) {
+            return null;
+        }
+        $origin = ($base_parts['scheme'] ?? 'https') . '://' . $base_parts['host'] . (isset($base_parts['port']) ? ':' . $base_parts['port'] : '');
+        $base_path = $base_parts['path'] ?? '';
+
+        if (preg_match('#^https?://#i', $endpoint)) {
+            $parts = wp_parse_url($endpoint);
+            if (($parts['host'] ?? '') !== $base_parts['host']) {
+                return null;
+            }
+            return $endpoint;
+        }
+        if ($base_path !== '' && strpos($endpoint, $base_path . '/') === 0) {
+            return $origin . $endpoint;
+        }
+        return $base . '/' . ltrim($endpoint, '/');
+    }
+
+    /**
+     * Replace personal data in a payload before it is written to the WooCommerce log.
+     */
+    private static function redact($data) {
+        if (!is_array($data)) {
+            return $data;
+        }
+        $sensitive = ['name', 'company', 'address1', 'address2', 'phone', 'email', 'first_name', 'last_name'];
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = self::redact($value);
+            } elseif (in_array((string) $key, $sensitive, true) && $value !== '' && $value !== null) {
+                $data[$key] = '[redacted]';
+            }
+        }
+        return $data;
+    }
+
+    /**
+     * Test API connection
+     */
+    public function test_connection() {
+        if (!$this->is_configured()) {
+            return new WP_Error('not_configured', __('API key not configured. Please enter a valid API key (sas_live_xxx or sas_test_xxx).', 'sure-as-ship-for-woocommerce'));
+        }
+
+        // Hit the root endpoint which returns API info
+        $response = $this->request('GET', '');
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        if (!empty($response['success']) && !empty($response['api'])) {
+            return ['success' => true, 'message' => __('Connection successful!', 'sure-as-ship-for-woocommerce')];
+        }
+
+        return new WP_Error('connection_failed', __('Failed to connect to SureAsShip API.', 'sure-as-ship-for-woocommerce'));
+    }
+
+    /**
+     * Get merchant profile from API
+     * Used to auto-populate origin address on first connection
+     *
+     * @return array|WP_Error Profile data or error
+     */
+    public function get_profile() {
+        if (!$this->is_configured()) {
+            return new WP_Error('not_configured', __('API key not configured.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        $response = $this->request('GET', '/profile');
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        return $response;
+    }
+
+    /**
+     * Test connection and fetch profile data
+     * Returns profile data if available, otherwise just connection status
+     *
+     * @return array|WP_Error
+     */
+    public function test_connection_and_get_profile() {
+        $connection = $this->test_connection();
+
+        if (is_wp_error($connection)) {
+            return $connection;
+        }
+
+        // Try to fetch profile (gracefully handle if endpoint doesn't exist)
+        $profile = $this->get_profile();
+
+        if (is_wp_error($profile)) {
+            // Profile endpoint may not exist yet - that's OK, just return connection success
+            return [
+                'success' => true,
+                'message' => $connection['message'],
+                'profile' => null,
+            ];
+        }
+
+        return [
+            'success' => true,
+            'message' => $connection['message'],
+            'profile' => $profile,
+        ];
+    }
+
+    /**
+     * Get shipping rates
+     *
+     * @param array $package WooCommerce cart package
+     * @param array $from_address Sender address
+     * @param array $carriers Optional array of carrier codes to request
+     * @return array|WP_Error
+     */
+    /**
+     * Global accessorial options (signature/Saturday/hold-for-pickup) from plugin
+     * settings, sent with the rate request so surcharges are priced into checkout.
+     */
+    private function build_rate_options(): array {
+        $s = get_option('woocommerce_sureasship_settings', []);
+        $options = [];
+        if (($s['accessorial_signature'] ?? 'no') === 'yes') { $options['signature_required'] = true; }
+        if (($s['accessorial_saturday'] ?? 'no') === 'yes')  { $options['saturday_delivery'] = true; }
+        if (($s['accessorial_hold'] ?? 'no') === 'yes')      { $options['hold_for_pickup'] = true; }
+        return $options;
+    }
+
+    public function get_rates(array $package, array $from_address, array $carriers = []) {
+        // Build destination address
+        $to_address = [
+            'name' => trim(($package['destination']['first_name'] ?? '') . ' ' . ($package['destination']['last_name'] ?? '')),
+            'company' => $package['destination']['company'] ?? '',
+            'address1' => $package['destination']['address_1'] ?? $package['destination']['address'] ?? '',
+            'address2' => $package['destination']['address_2'] ?? '',
+            'city' => $package['destination']['city'] ?? '',
+            'province' => $package['destination']['state'] ?? '',
+            'postal' => $this->normalize_postal($package['destination']['postcode'] ?? ''),
+            'country' => $package['destination']['country'] ?? 'CA',
+        ];
+
+        // Send raw cart items + packing config; the server (CartPacker) packs them —
+        // the SAME code Shopify uses — so Woo and Shopify can't pack/quote differently.
+        $items = $this->build_items($package['contents']);
+
+        if (empty($items)) {
+            return new WP_Error('no_items', __('No shippable items in cart.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        // Build rate request matching E-Commerce API format
+        $request_data = [
+            'from' => [
+                'postal' => $this->normalize_postal($from_address['postal'] ?? ''),
+                'province' => $from_address['province'] ?? '',
+                'country' => $from_address['country'] ?? 'CA',
+                // Origin residential drives the carrier residential PICKUP surcharge.
+                'residential' => !empty($from_address['residential']),
+            ],
+            'to' => [
+                'postal' => $this->normalize_postal($to_address['postal']),
+                'city' => $to_address['city'],
+                'province' => $to_address['province'],
+                'country' => $to_address['country'],
+                // Sent so the API can classify residential per-address (no company
+                // => residential) and price the residential surcharge into the quote.
+                'company' => $to_address['company'],
+            ],
+            'items' => $items,
+            'packing' => $this->build_packing_config(),
+            // Global accessorial options from plugin settings, priced into the quote.
+            'options' => $this->build_rate_options(),
+        ];
+
+        // Cross-border: the cart's customs lines, so the API can quote the prepaid US
+        // duties the booking will charge (and fold them into the shipping price).
+        $from_country = strtoupper((string) ($from_address['country'] ?? 'CA'));
+        $to_country = strtoupper((string) $to_address['country']);
+        if ($from_country !== $to_country) {
+            $request_data['commodities'] = $this->build_cart_commodities($package['contents'], $from_country);
+        }
+
+        // Add carriers filter if specified
+        if (!empty($carriers)) {
+            $request_data['carriers'] = $carriers;
+        }
+
+        // Short timeout: this runs inside the shopper's cart/checkout request.
+        $response = $this->request('POST', '/rates', $request_data, 12);
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        // E-Commerce API returns rates in response['rates']
+        $rate_data = $response['rates'] ?? [];
+
+        if (empty($rate_data)) {
+            return [];
+        }
+
+        // Normalize rates to internal format
+        $rates = [];
+        foreach ($rate_data as $rate) {
+            // Commercial price (what merchant pays via SureAsShip)
+            $commercial_price = ($rate['price_cents'] ?? 0) / 100;
+            // Retail price (counter rate - what to show customers)
+            $retail_price = ($rate['retail_price_cents'] ?? $rate['price_cents'] ?? 0) / 100;
+            // What the shopper is charged is BEFORE tax: WooCommerce adds the store's own
+            // tax on the shipping line, so the tax-inclusive amounts above would tax it
+            // twice. Older API versions lack these fields; fall back to the old amounts.
+            $price_before_tax = ($rate['price_before_tax_cents'] ?? $rate['price_cents'] ?? 0) / 100;
+            $retail_price_before_tax = ($rate['retail_price_before_tax_cents'] ?? $rate['retail_price_cents'] ?? $rate['price_cents'] ?? 0) / 100;
+
+            // Get carrier name from API response or generate from code
+            $carrier_code = strtolower((string) ($rate['carrier'] ?? 'canadapost'));
+            $carrier_name = $rate['carrier_name'] ?? $this->get_carrier_display_name($carrier_code);
+
+            $rates[] = [
+                'courier_code' => $carrier_code,
+                'courier_name' => $carrier_name,
+                'service_code' => $rate['service'] ?? '',
+                'service_name' => $rate['name'] ?? '',
+                'price' => $commercial_price,           // Commercial (merchant cost)
+                'retail_price' => $retail_price,        // Retail (customer display)
+                'price_before_tax' => $price_before_tax,
+                'retail_price_before_tax' => $retail_price_before_tax,
+                // Prepaid US duties already inside the prices above ('included'), or none.
+                'duty' => ((int) ($rate['duty_cents'] ?? 0)) / 100,
+                'duty_status' => (string) ($rate['duty_status'] ?? ''),
+                // Billing currency of the account. Older API versions omit it; the
+                // shipping method treats a missing currency as "unknown", not CAD.
+                'currency' => isset($rate['currency']) ? strtoupper((string) $rate['currency']) : '',
+                'transit_days' => $rate['transit_days'] ?? null,
+                // Carrier's real (cutoff/timezone/holiday-aware) delivery + ship dates,
+                // when the API surfaced them, so the checkout label shows the actual
+                // date instead of a locally-fabricated one. Null => show the day count.
+                'estimated_delivery_date' => $rate['estimated_delivery_date'] ?? null,
+                'ship_date' => $rate['ship_date'] ?? null,
+                // Merchant-facing cost breakdown (cents), shown on the order screen.
+                'breakdown' => is_array($rate['breakdown'] ?? null) ? $rate['breakdown'] : null,
+            ];
+        }
+
+        return $rates;
+    }
+
+    /**
+     * Build the raw cart items (one entry per unit) for the server-side packer.
+     *
+     * Accepts WooCommerce cart contents OR an order-derived list of the same shape
+     * (each entry ['data' => WC_Product, 'quantity' => int]), so both the rate path
+     * and the booking path share it. Weights/dimensions are converted from the store's
+     * units to the pounds/inches the API expects; the SERVER (CartPacker) packs.
+     *
+     * @param array $contents Each ['data' => WC_Product, 'quantity' => int].
+     * @return array<int,array{weight_lb: float, length_in: float, width_in: float, height_in: float}>
+     */
+    public function build_items(array $contents): array {
+        [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
+
+        $items = [];
+        foreach ($contents as $item) {
+            $product = $item['data'] ?? null;
+            if (!$product || !$product->needs_shipping()) {
+                continue;
+            }
+            $quantity = max(1, (int) ($item['quantity'] ?? 1));
+
+            // Weight: the product's own, else the default (already pounds).
+            $weight = floatval($product->get_weight());
+            $weight_lb = $weight > 0 ? $this->convert_weight($weight, 'lb') : $default_weight_lb;
+
+            // Dimensions are all-or-nothing, like the Shopify connector: a product with
+            // only some dimensions set uses the default box, never a mix of the two.
+            $length = floatval($product->get_length());
+            $width  = floatval($product->get_width());
+            $height = floatval($product->get_height());
+            $dims = ($length > 0 && $width > 0 && $height > 0)
+                ? [
+                    'length' => $this->convert_dimension($length, 'in'),
+                    'width'  => $this->convert_dimension($width, 'in'),
+                    'height' => $this->convert_dimension($height, 'in'),
+                ]
+                : $default_dims;
+
+            for ($i = 0; $i < $quantity; $i++) {
+                $items[] = [
+                    // Floor every packed unit's weight at 0.1 lb, matching the Shopify
+                    // connector (RatesController/WebhooksController: max($weightLb, 0.1)).
+                    'weight_lb' => max($weight_lb, 0.1),
+                    'length_in' => $dims['length'],
+                    'width_in'  => $dims['width'],
+                    'height_in' => $dims['height'],
+                ];
+            }
+        }
+        return $items;
+    }
+
+    /**
+     * One customs commodity for a product. Shared by the booking (order lines) and the
+     * checkout quote (cart lines), so the US duty the shopper is quoted is estimated on
+     * the same goods the shipment later declares.
+     *
+     * HS code and country of manufacture come from the product (or its parent, for
+     * variations), then the plugin defaults.
+     *
+     * @param WC_Product $product
+     * @param float $unit_value Price paid per unit; <= 0 falls back to the product price.
+     */
+    public function build_commodity($product, int $quantity, float $unit_value, string $from_country): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        $default_hs_code = (string) ($settings['customs_default_hs_code'] ?? '');
+        $default_description = (string) ($settings['customs_default_description'] ?? '');
+        // An unset select is '' and "set per product" is 'OTHER': both mean "no
+        // shipment-level default", so fall back to the origin country rather than
+        // sending an empty country of manufacture (a customs hold).
+        $raw_default_mfr = strtoupper(trim((string) ($settings['customs_default_country_of_manufacture'] ?? '')));
+        $default_country_of_mfr = ($raw_default_mfr === '' || $raw_default_mfr === 'OTHER') ? strtoupper($from_country) : $raw_default_mfr;
+
+        $parent = $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : null;
+
+        $hs = trim((string) $product->get_meta('_sureasship_hs_code'));
+        if ($hs === '' && $parent) {
+            $hs = trim((string) $parent->get_meta('_sureasship_hs_code'));
+        }
+        $mfr = strtoupper(trim((string) $product->get_meta('_sureasship_country_of_manufacture')));
+        if ($mfr === '' && $parent) {
+            $mfr = strtoupper(trim((string) $parent->get_meta('_sureasship_country_of_manufacture')));
+        }
+
+        // Customs rejects or holds a $0 commodity, so clamp to a $1 minimum.
+        if ($unit_value <= 0) {
+            $unit_value = (float) $product->get_price();
+        }
+        if ($unit_value <= 0) {
+            $unit_value = 1.00;
+        }
+
+        // Per-unit weight in pounds; a weightless product declares half a pound.
+        $weight_lb = SureAsShip_Box_Packer::to_pounds((float) $product->get_weight());
+        if ($weight_lb <= 0) {
+            $weight_lb = 0.5;
+        }
+
+        return [
+            'description' => $product->get_name() ?: ($default_description ?: 'Merchandise'),
+            'harmonized_code' => $hs !== '' ? $hs : ($default_hs_code !== '' ? $default_hs_code : null),
+            'country_of_manufacture' => $mfr !== '' ? $mfr : $default_country_of_mfr,
+            'quantity' => $quantity,
+            'unit_value' => round($unit_value, 2),
+            'weight_lb' => round($weight_lb, 3),
+        ];
+    }
+
+    /**
+     * Customs commodities for a WooCommerce cart package's contents.
+     *
+     * @param array $contents WC_Cart package contents
+     */
+    public function build_cart_commodities(array $contents, string $from_country): array {
+        $commodities = [];
+        foreach ($contents as $item) {
+            $product = $item['data'] ?? null;
+            if (!$product || !$product->needs_shipping()) {
+                continue;
+            }
+            $quantity = max(1, (int) ($item['quantity'] ?? 1));
+            $unit_value = isset($item['line_subtotal']) ? (float) $item['line_subtotal'] / $quantity : 0.0;
+            $commodities[] = $this->build_commodity($product, $quantity, $unit_value, $from_country);
+        }
+        return $commodities;
+    }
+
+    /**
+     * Build the packing config the server (CartPacker) uses: mode + the merchant's
+     * configured boxes (already stored in inches/pounds) + defaults. Box-packing is
+     * optional — without configured boxes the server falls back to single_box (R6).
+     *
+     * @return array{mode: string, custom_boxes: array, default_dims: array, default_weight: float}
+     */
+    public function build_packing_config(): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
+        $boxes = [];
+        foreach ((array) ($settings['boxes'] ?? []) as $box) {
+            // Only boxes the merchant has switched on are packed into.
+            if (is_array($box) && !empty($box['enabled'])) {
+                $boxes[] = $box; // already inches/pounds
+            }
+        }
+
+        return [
+            'mode' => $settings['packing_method'] ?? 'single_box',
+            'custom_boxes' => $boxes,
+            'default_dims' => $default_dims,
+            'default_weight' => $default_weight_lb,
+        ];
+    }
+
+    /**
+     * Default package dimensions (inches) and weight (pounds) for products that
+     * have none. Stored in inches and pounds regardless of the store's units, the
+     * same as the Shopify connector, so an unconfigured product quotes the same
+     * 12x8x6 in, 0.5 lb box on both.
+     *
+     * @return array{0: array{length: float, width: float, height: float}, 1: float}
+     */
+    private function get_defaults_in_inches_pounds(): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        $parts = array_map('floatval', explode('x', strtolower(str_replace(' ', '', (string) ($settings['default_dimensions'] ?? '12x8x6')))));
+        $dims = (count($parts) === 3 && min($parts) > 0)
+            ? ['length' => $parts[0], 'width' => $parts[1], 'height' => $parts[2]]
+            : ['length' => 12.0, 'width' => 8.0, 'height' => 6.0];
+        $weight = floatval($settings['default_weight'] ?? 0.5);
+        return [$dims, $weight > 0 ? $weight : 0.5];
+    }
+
+    /**
+     * Get display name for a carrier code
+     *
+     * @param string $carrier_code Carrier code
+     * @return string Display name
+     */
+    private function get_carrier_display_name(string $carrier_code): string {
+        return match(strtolower($carrier_code)) {
+            'canadapost' => 'Canada Post',
+            'fedex' => 'FedEx',
+            'ups' => 'UPS',
+            'purolator' => 'Purolator',
+            default => ucfirst($carrier_code),
+        };
+    }
+
+    /**
+     * Book a shipment
+     *
+     * @param array $shipment_data Shipment details
+     * @return array|WP_Error
+     */
+    public function book_shipment(array $shipment_data) {
+        return $this->request('POST', '/shipments', $shipment_data);
+    }
+
+    /**
+     * Void a shipment
+     *
+     * @param string $shipment_id Shipment ID
+     * @return array|WP_Error
+     */
+    public function void_shipment(string $shipment_id) {
+        return $this->request('POST', "/shipments/{$shipment_id}/void");
+    }
+
+    /**
+     * Get shipment details
+     *
+     * @param string $shipment_id Shipment ID
+     * @return array|WP_Error
+     */
+    public function get_shipment(string $shipment_id) {
+        return $this->request('GET', "/shipments/{$shipment_id}");
+    }
+
+    /**
+     * Track a shipment
+     *
+     * @param string $tracking_number Tracking number
+     * @return array|WP_Error
+     */
+    public function track_shipment(string $tracking_number) {
+        return $this->request('GET', "/tracking/{$tracking_number}");
+    }
+
+    /**
+     * Get the list of customs documents attached to an international shipment.
+     * Returns metadata + download URLs. Empty array if the shipment is domestic
+     * or didn't have ETD enabled (carrier didn't auto-generate any).
+     *
+     * @param string $shipment_id Shipment ID
+     * @return array|WP_Error
+     */
+    public function get_customs_documents(string $shipment_id) {
+        return $this->request('GET', "/shipments/{$shipment_id}/customs-documents");
+    }
+
+    /**
+     * Download a specific customs document as base64. Returns the PDF inline
+     * (rather than streaming) because WP HTTP API normalises responses to
+     * arrays. WooCommerce can re-encode for the admin to download.
+     *
+     * @param string $shipment_id Shipment ID
+     * @param int    $doc_id      Customs document ID (from get_customs_documents)
+     * @return array|WP_Error
+     */
+    public function get_customs_document(string $shipment_id, int $doc_id) {
+        return $this->request('GET', "/shipments/{$shipment_id}/customs-documents/{$doc_id}?format=base64");
+    }
+
+    /**
+     * Create a return label for a shipment
+     *
+     * @param string $shipment_id Shipment ID
+     * @param string|null $service_code Optional service code override
+     * @return array|WP_Error Return data or error
+     */
+    public function create_return_label(string $shipment_id, ?string $service_code = null) {
+        $data = [];
+        if ($service_code) {
+            $data['service_code'] = $service_code;
+        }
+        return $this->request('POST', "/shipments/{$shipment_id}/return-label", $data);
+    }
+
+    /**
+     * Create a return QR code for printerless returns
+     *
+     * @param string $shipment_id Shipment ID
+     * @return array|WP_Error Return data or error
+     */
+    public function create_return_qr(string $shipment_id) {
+        return $this->request('POST', "/shipments/{$shipment_id}/return-qr");
+    }
+
+    /**
+     * Get return details
+     *
+     * @param string $return_id Return ID
+     * @return array|WP_Error Return data or error
+     */
+    public function get_return(string $return_id) {
+        return $this->request('GET', "/returns/{$return_id}");
+    }
+
+    /**
+     * Get returns for a shipment
+     *
+     * @param string $shipment_id Shipment ID
+     * @return array|WP_Error List of returns or error
+     */
+    public function get_returns_for_shipment(string $shipment_id) {
+        return $this->request('GET', "/shipments/{$shipment_id}/returns");
+    }
+
+    /**
+     * Void a return
+     *
+     * @param string $return_id Return ID
+     * @return array|WP_Error
+     */
+    public function void_return(string $return_id) {
+        return $this->request('DELETE', "/returns/{$return_id}");
+    }
+
+    /**
+     * Get return label PDF URL
+     *
+     * @param string $return_id Return ID
+     * @return string URL to download label
+     */
+    public function get_return_label_url(string $return_id): string {
+        return $this->api_url . "/returns/{$return_id}/label";
+    }
+
+    /**
+     * Get return QR code image URL
+     *
+     * @param string $return_id Return ID
+     * @return string URL to download QR code
+     */
+    public function get_return_qr_url(string $return_id): string {
+        return $this->api_url . "/returns/{$return_id}/qr";
+    }
+
+    /**
+     * Normalize postal code
+     */
+    private function normalize_postal(string $postal): string {
+        return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $postal));
+    }
+
+    /**
+     * Convert weight to target unit
+     */
+    private function convert_weight(float $weight, string $to_unit = 'lb'): float {
+        $wc_unit = get_option('woocommerce_weight_unit', 'kg');
+
+        // Convert to kg first
+        $kg = match($wc_unit) {
+            'kg' => $weight,
+            'g' => $weight / 1000,
+            'lbs', 'lb' => $weight * 0.453592,
+            'oz' => $weight * 0.0283495,
+            default => $weight,
+        };
+
+        // Convert to target
+        return match($to_unit) {
+            'kg' => round($kg, 3),
+            'lb', 'lbs' => round($kg / 0.453592, 3),
+            default => round($kg, 3),
+        };
+    }
+
+    /**
+     * Convert dimension to target unit
+     */
+    private function convert_dimension(float $dim, string $to_unit = 'in'): float {
+        $wc_unit = get_option('woocommerce_dimension_unit', 'cm');
+
+        // Convert to cm first
+        $cm = match($wc_unit) {
+            'cm' => $dim,
+            'm' => $dim * 100,
+            'mm' => $dim / 10,
+            'in' => $dim * 2.54,
+            'yd' => $dim * 91.44,
+            default => $dim,
+        };
+
+        // Convert to target
+        return match($to_unit) {
+            'cm' => round($cm, 1),
+            'in' => round($cm / 2.54, 1),
+            default => round($cm, 1),
+        };
+    }
+
+    /**
+     * Log message
+     */
+    private function log(string $title, $data = null, string $level = 'info') {
+        if (!class_exists('WC_Logger')) {
+            return;
+        }
+
+        $logger = wc_get_logger();
+        $context = ['source' => 'sureasship'];
+
+        $message = $title;
+        if ($data !== null) {
+            $message .= ': ' . (is_array($data) || is_object($data) ? wp_json_encode($data) : $data);
+        }
+
+        $logger->log($level, $message, $context);
+    }
+}

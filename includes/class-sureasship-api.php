@@ -615,7 +615,7 @@ class SureAsShip_API {
             'harmonized_code' => $hs !== '' ? $hs : ($default_hs_code !== '' ? $default_hs_code : null),
             'country_of_manufacture' => $mfr !== '' ? $mfr : $default_country_of_mfr,
             'quantity' => $quantity,
-            'unit_value' => round($unit_value, 2),
+            'unit_value_cents' => (int) round($unit_value * 100),
             'weight_lb' => round($weight_lb, 3),
         ];
     }

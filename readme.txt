@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.4
+Stable tag: 2.0.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 
 == Changelog ==
 
+= 2.0.5 =
+* Tweak: Customs item values are sent to Sure As Ship in cents
+
 = 2.0.4 =
 * Fix: Canadian addresses are booked with the province their postal code belongs to, so an order with a mis-picked province is no longer refused at booking
 * Fix: a background booking that fails is listed in a notice on the WooCommerce and order screens, with the reason and a link to each order
@@ -176,6 +179,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.5 =
+Customs item values are sent to Sure As Ship in cents. Required for continued cross-border quotes and bookings.
 
 = 2.0.4 =
 Canadian orders with a mis-picked province now book, and failed background bookings are reported.

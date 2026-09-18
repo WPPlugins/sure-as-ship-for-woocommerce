@@ -1265,17 +1265,32 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             return;
         }
 
-        // Never show an account billed in one currency as prices in another.
+        // Never show an account billed in one currency as prices in another. Every
+        // rate is checked, and a rate that does not say its currency is not shown:
+        // its amount could be in either.
         $store_currency = strtoupper(get_woocommerce_currency());
-        $rate_currency = strtoupper((string) ($rates[0]['currency'] ?? ''));
-        if ($rate_currency !== '' && $rate_currency !== $store_currency) {
-            update_option(self::CURRENCY_MISMATCH_OPTION, ['store' => $store_currency, 'account' => $rate_currency], false);
-            $this->log_warning('rates.currency_mismatch', sprintf('Store currency %s, account currency %s; no rates shown.', $store_currency, $rate_currency));
+        $unlabelled = 0;
+        foreach ($rates as $i => $rate) {
+            $rate_currency = strtoupper((string) ($rate['currency'] ?? ''));
+            if ($rate_currency === '') {
+                unset($rates[$i]);
+                $unlabelled++;
+            } elseif ($rate_currency !== $store_currency) {
+                update_option(self::CURRENCY_MISMATCH_OPTION, ['store' => $store_currency, 'account' => $rate_currency], false);
+                $this->log_warning('rates.currency_mismatch', sprintf('Store currency %s, account currency %s; no rates shown.', $store_currency, $rate_currency));
+                return;
+            }
+        }
+        if ($unlabelled > 0) {
+            $this->log_warning('rates.currency_missing', sprintf('%d rate(s) without a currency were not shown.', $unlabelled));
+        }
+        if (empty($rates)) {
             return;
         }
-        if ($rate_currency !== '' && get_option(self::CURRENCY_MISMATCH_OPTION)) {
+        if (get_option(self::CURRENCY_MISMATCH_OPTION)) {
             delete_option(self::CURRENCY_MISMATCH_OPTION);
         }
+        $rates = array_values($rates);
 
         $enabled_carriers = $this->get_enabled_carriers();
         $rate_display = $this->get_option('rate_display', 'all');

@@ -644,6 +644,8 @@ final class SureAsShip_WooCommerce {
 
         $used_sureasship = $handler->order_uses_sureasship($order);
         $rate_data = $handler->get_order_rate_data($order);
+        // Amounts here are what the Sure As Ship account pays, in its billing currency.
+        $account_currency = (string) $order->get_meta('_sureasship_charged_currency') ?: strtoupper((string) ($rate_data['currency'] ?? ''));
 
         // Check if order needs shipping at all
         $needs_shipping = false;
@@ -668,13 +670,13 @@ final class SureAsShip_WooCommerce {
                         <p><strong><?php esc_html_e('Booked:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html($booked_at); ?></p>
                     <?php endif; ?>
                     <?php if ($charged_cents !== '' && $charged_cents !== null): ?>
-                        <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(wc_price(((int) $charged_cents) / 100)); ?></p>
+                        <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money((int) $charged_cents, $account_currency)); ?></p>
                     <?php endif; ?>
 
                     <?php
                     $breakdown = is_array($rate_data['breakdown'] ?? null) ? $rate_data['breakdown'] : null;
                     if ($breakdown) {
-                        $this->render_breakdown_toggle($breakdown, ($charged_cents !== '' && $charged_cents !== null) ? (int) $charged_cents : null);
+                        $this->render_breakdown_toggle($breakdown, ($charged_cents !== '' && $charged_cents !== null) ? (int) $charged_cents : null, $account_currency);
                     }
 
                     // A booking is ONE multi-piece shipment (one tracking number + one
@@ -844,11 +846,12 @@ final class SureAsShip_WooCommerce {
                     <?php
                     $breakdown = is_array($rate_data['breakdown'] ?? null) ? $rate_data['breakdown'] : null;
                     if ($breakdown) {
-                        $this->render_breakdown_toggle($breakdown, isset($rate_data['price']) ? (int) round((float) $rate_data['price'] * 100) : null);
+                        $this->render_breakdown_toggle($breakdown, isset($rate_data['price']) ? (int) round((float) $rate_data['price'] * 100) : null, $account_currency);
                     }
                     ?>
 
                     <?php $this->render_origin_selector(); ?>
+                    <?php $this->render_export_declaration_field($order); ?>
 
                     <button type="button" class="button button-primary sureasship-book-shipment" data-order-id="<?php echo esc_attr((string) $order_id); ?>">
                         <?php esc_html_e('Book Shipment', 'sure-as-ship-for-woocommerce'); ?>
@@ -868,6 +871,7 @@ final class SureAsShip_WooCommerce {
                     </p>
 
                     <?php $this->render_origin_selector(); ?>
+                    <?php $this->render_export_declaration_field($order); ?>
 
                     <button type="button" class="button button-primary sureasship-get-quote" data-order-id="<?php echo esc_attr((string) $order_id); ?>">
                         <?php esc_html_e('Book with Sure As Ship', 'sure-as-ship-for-woocommerce'); ?>
@@ -914,7 +918,7 @@ final class SureAsShip_WooCommerce {
     /**
      * "View price breakdown" toggle with its hidden table.
      */
-    private function render_breakdown_toggle(array $breakdown, ?int $all_in_cents = null): void {
+    private function render_breakdown_toggle(array $breakdown, ?int $all_in_cents = null, string $currency = ''): void {
         ?>
         <div class="sureasship-breakdown-section">
             <button type="button" class="button-link sureasship-toggle-breakdown" aria-expanded="false">
@@ -922,7 +926,7 @@ final class SureAsShip_WooCommerce {
                 <span class="dashicons dashicons-arrow-down-alt2" aria-hidden="true"></span>
             </button>
             <div class="sureasship-breakdown-details sureasship-hidden">
-                <?php $this->render_price_breakdown($breakdown, $all_in_cents); ?>
+                <?php $this->render_price_breakdown($breakdown, $all_in_cents, $currency); ?>
             </div>
         </div>
         <?php
@@ -963,14 +967,39 @@ final class SureAsShip_WooCommerce {
     }
 
     /**
+     * CBSA export declaration number field, for orders delivered outside Canada and
+     * the US. Sent with the booking; the API says when one is required.
+     */
+    private function render_export_declaration_field(WC_Order $order): void {
+        $saved = (string) $order->get_meta(SureAsShip_Order_Handler::EXPORT_DECLARATION_META);
+        if ($saved === '' && !SureAsShip_Order_Handler::may_need_export_declaration($order)) {
+            return;
+        }
+        ?>
+        <div class="sureasship-export-declaration">
+            <label for="sureasship_export_declaration_number">
+                <strong><?php esc_html_e('Export declaration number', 'sure-as-ship-for-woocommerce'); ?></strong>
+            </label>
+            <input type="text" id="sureasship_export_declaration_number" class="widefat" autocomplete="off" spellcheck="false"
+                   value="<?php echo esc_attr($saved); ?>"
+                   aria-describedby="sureasship_export_declaration_help" />
+            <p id="sureasship_export_declaration_help" class="description">
+                <?php esc_html_e('Needed when goods worth CAD 2,000 or more leave Canada for a country other than the US. File the export in the CBSA Canadian Export Reporting System (CERS) and enter the proof of report number, or your Summary Reporting number. Leave blank if not needed.', 'sure-as-ship-for-woocommerce'); ?>
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
      * Render price breakdown table
      *
      * @param array $breakdown Price breakdown data from API (amounts in cents)
      * @param int|null $all_in_cents What the shipment costs the merchant in total. The
      *                               carrier breakdown excludes Sure As Ship's own fees,
      *                               so any difference is shown as its own line.
+     * @param string $currency The account's billing currency ('' = last known).
      */
-    private function render_price_breakdown(array $breakdown, ?int $all_in_cents = null): void {
+    private function render_price_breakdown(array $breakdown, ?int $all_in_cents = null, string $currency = ''): void {
         $rows = [];
         $total = 0;
 
@@ -1004,14 +1033,14 @@ final class SureAsShip_WooCommerce {
                 <?php foreach ($rows as [$label, $cents, $class]): ?>
                     <tr class="<?php echo esc_attr($class); ?>">
                         <td><?php echo esc_html($label); ?></td>
-                        <td class="amount"><?php echo wp_kses_post(wc_price($cents / 100)); ?></td>
+                        <td class="amount"><?php echo wp_kses_post(SureAsShip_API::format_money($cents, $currency)); ?></td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>
             <tfoot>
                 <tr class="total">
                     <td><strong><?php esc_html_e('Total', 'sure-as-ship-for-woocommerce'); ?></strong></td>
-                    <td class="amount"><strong><?php echo wp_kses_post(wc_price($total / 100)); ?></strong></td>
+                    <td class="amount"><strong><?php echo wp_kses_post(SureAsShip_API::format_money($total, $currency)); ?></strong></td>
                 </tr>
             </tfoot>
         </table>
@@ -1053,17 +1082,29 @@ final class SureAsShip_WooCommerce {
         $order = $this->ajax_order_or_die();
 
         $handler = new SureAsShip_Order_Handler($this->api);
+        $this->save_posted_export_declaration($handler, $order);
         $result = $handler->book_shipment($order, $this->post_text('origin_id'));
 
         if (is_wp_error($result)) {
             $this->note_manual_booking_failure($order, $result);
-            wp_send_json_error(['message' => $result->get_error_message(), 'code' => $result->get_error_code()]);
+            wp_send_json_error(['message' => $result->get_error_message(), 'code' => $result->get_error_code(), 'field' => SureAsShip_Order_Handler::error_field($result)]);
         }
 
         wp_send_json_success([
             'message' => __('Shipment booked successfully!', 'sure-as-ship-for-woocommerce'),
             'tracking_number' => $result['tracking_number'],
         ]);
+    }
+
+    /**
+     * Store the export declaration number sent with a booking request, when the
+     * order screen showed the field (an absent key leaves the saved number alone).
+     */
+    private function save_posted_export_declaration(SureAsShip_Order_Handler $handler, WC_Order $order): void {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in ajax_order_or_die().
+        if (isset($_POST['export_declaration_number'])) {
+            $handler->set_export_declaration_number($order, $this->post_text('export_declaration_number'));
+        }
     }
 
     /**
@@ -1166,11 +1207,12 @@ final class SureAsShip_WooCommerce {
         }
 
         $handler = new SureAsShip_Order_Handler($this->api);
+        $this->save_posted_export_declaration($handler, $order);
         $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'));
 
         if (is_wp_error($result)) {
             $this->note_manual_booking_failure($order, $result);
-            wp_send_json_error(['message' => $result->get_error_message()]);
+            wp_send_json_error(['message' => $result->get_error_message(), 'field' => SureAsShip_Order_Handler::error_field($result)]);
         }
 
         wp_send_json_success([

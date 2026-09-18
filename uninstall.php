@@ -47,6 +47,20 @@ $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
     )
 );
 
+// Anything else this plugin has ever stored as a sureasship_* option. The four named
+// deletes above are a hand-maintained list, and a hand-maintained list is only as good as
+// whoever last remembered it: sureasship_account_currency, added in 2.0.6, was missed and
+// survived uninstall (caught by the cleanroom's "no option matching %sureasship% remains"
+// assertion, 2026-09-18). This sweep catches that one and every option added after it.
+// The underscore is escaped — unescaped it is a single-character wildcard in LIKE.
+// Order meta is _sureasship_* on POSTMETA, not options, so order history is untouched.
+$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+    $wpdb->prepare(
+        "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s",
+        $wpdb->esc_like('sureasship_') . '%'
+    )
+);
+
 // Queued background bookings.
 if (function_exists('as_unschedule_all_actions')) {
     as_unschedule_all_actions('sureasship_auto_book_order');

@@ -26,6 +26,29 @@
         return (response && response.data && response.data.message) || t('error', 'An error occurred. Please try again.');
     }
 
+    var EXPORT_DECLARATION_FIELD = 'customs.export_declaration_number';
+
+    // Booking request data plus the export declaration number, when the order
+    // screen shows that field (a missing key leaves the saved number alone).
+    function withExportDeclaration(data) {
+        var $field = $('#sureasship_export_declaration_number');
+        if ($field.length) {
+            data.export_declaration_number = String($field.val() || '');
+        }
+        return data;
+    }
+
+    // Tell the merchant why the booking failed; when the API named the export
+    // declaration number, mark that field and put focus on it.
+    function showBookingError(response) {
+        window.alert(errorMessage(response));
+        var $field = $('#sureasship_export_declaration_number');
+        if (response && response.data && response.data.field === EXPORT_DECLARATION_FIELD && $field.length) {
+            SureAsShip.closeModal();
+            $field.attr('aria-invalid', 'true').trigger('focus');
+        }
+    }
+
     var SureAsShip = {
         selectedRate: null,
         currentOrderId: null,
@@ -61,6 +84,9 @@
             $(document).on('change', '.sureasship-set-default-origin', this.setDefaultOrigin.bind(this));
 
             $(document).on('change', '#sureasship_origin_id', this.onOriginChange.bind(this));
+            $(document).on('input', '#sureasship_export_declaration_number', function () {
+                $(this).removeAttr('aria-invalid');
+            });
 
             $(document).on('click', '.sureasship-create-return-label', this.createReturn.bind(this, 'label'));
             $(document).on('click', '.sureasship-create-return-qr', this.createReturn.bind(this, 'qr'));
@@ -164,15 +190,15 @@
                 SureAsShip.setBusy($button, t('booking', 'Booking shipment...'));
                 $button.closest('.sureasship-meta-box').addClass('sureasship-loading');
 
-                SureAsShip.post('sureasship_book_shipment', { order_id: orderId, origin_id: originId })
+                SureAsShip.post('sureasship_book_shipment', withExportDeclaration({ order_id: orderId, origin_id: originId }))
                     .done(function (response) {
                         if (response.success) {
                             window.location.reload();
                             return;
                         }
-                        window.alert(errorMessage(response));
                         SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
                         $button.closest('.sureasship-meta-box').removeClass('sureasship-loading');
+                        showBookingError(response);
                     })
                     .fail(function () {
                         window.alert(t('error'));
@@ -309,21 +335,21 @@
             self.setBusy($button, t('booking', 'Booking shipment...'));
             $content.addClass('sureasship-loading');
 
-            self.post('sureasship_book_with_service', {
+            self.post('sureasship_book_with_service', withExportDeclaration({
                 order_id: self.currentOrderId,
                 courier_code: self.selectedRate.courier_code,
                 service_code: self.selectedRate.service_code,
                 service_name: self.selectedRate.service_name,
                 origin_id: self.currentOriginId || ''
-            })
+            }))
                 .done(function (response) {
                     if (response.success) {
                         window.location.reload();
                         return;
                     }
-                    window.alert(errorMessage(response));
                     SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
                     $content.removeClass('sureasship-loading');
+                    showBookingError(response);
                 })
                 .fail(function () {
                     window.alert(t('error'));

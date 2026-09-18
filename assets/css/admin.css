@@ -620,6 +620,20 @@
     width: 100%;
 }
 
+.sureasship-export-declaration {
+    margin: 10px 0;
+}
+
+.sureasship-export-declaration label {
+    display: block;
+    margin-bottom: 5px;
+}
+
+.sureasship-export-declaration input[aria-invalid="true"] {
+    border-color: #d63638;
+    box-shadow: 0 0 0 1px #d63638;
+}
+
 /* ==================== */
 /* Multi-Package List   */
 /* ==================== */

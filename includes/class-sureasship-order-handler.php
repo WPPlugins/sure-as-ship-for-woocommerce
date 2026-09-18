@@ -23,6 +23,24 @@ class SureAsShip_Order_Handler {
     public const AUTO_BOOK_FAILURES_OPTION = 'sureasship_auto_book_failures';
 
     /**
+     * Order meta holding the CBSA export declaration (CERS proof of report) number the
+     * merchant entered for this order, normalized.
+     */
+    public const EXPORT_DECLARATION_META = '_sureasship_export_declaration_number';
+
+    /**
+     * The API field that names a missing or malformed export declaration number.
+     */
+    public const EXPORT_DECLARATION_FIELD = 'customs.export_declaration_number';
+
+    /**
+     * Destinations that never need a Canadian export declaration (goods for the US,
+     * and Puerto Rico / US Virgin Islands the same way). Only decides whether the
+     * order screen offers the field; the API decides whether a booking needs it.
+     */
+    private const EXPORT_DECLARATION_EXEMPT = ['CA', 'US', 'PR', 'VI'];
+
+    /**
      * Canadian postal code first letter => province. X (NT and NU) is deliberately
      * absent: it cannot be told apart from the code alone. Mirrors the server's
      * Geo::provinceFromPostal.
@@ -466,9 +484,57 @@ class SureAsShip_Order_Handler {
     }
 
     /**
-     * A booking error in the merchant's words. The API reports validation failures
-     * as "Invalid request: to.province: <sentence>"; that becomes
-     * "Delivery address province: <sentence>".
+     * Whether the order screen should offer the export declaration number field: a
+     * delivery outside Canada and the US. The API decides whether the booking needs
+     * one (Canadian origin, value CAD 2,000 or more); the plugin does not repeat that
+     * rule, it only keeps the field out of the way on orders that can never need it.
+     */
+    public static function may_need_export_declaration(WC_Order $order): bool {
+        $country = strtoupper(trim($order->get_shipping_country() ?: $order->get_billing_country()));
+        return $country !== '' && !in_array($country, self::EXPORT_DECLARATION_EXEMPT, true);
+    }
+
+    /**
+     * An export declaration number as the API expects it: upper case, no spaces or
+     * dashes (the same normalization as the server's ExportDeclarationPolicy).
+     */
+    public static function normalize_export_declaration(string $number): string {
+        return strtoupper((string) preg_replace('/[\s\-]+/', '', $number));
+    }
+
+    /**
+     * Save (or clear, when blank) the export declaration number for an order.
+     */
+    public function set_export_declaration_number(WC_Order $order, string $number): void {
+        $number = self::normalize_export_declaration($number);
+        if ($number === (string) $order->get_meta(self::EXPORT_DECLARATION_META)) {
+            return;
+        }
+        if ($number === '') {
+            $order->delete_meta_data(self::EXPORT_DECLARATION_META);
+        } else {
+            $order->update_meta_data(self::EXPORT_DECLARATION_META, $number);
+        }
+        $order->save();
+    }
+
+    /**
+     * The API field a refused request names (details.field), or '' when it names none.
+     */
+    public static function error_field(WP_Error $error): string {
+        $data = $error->get_error_data();
+        $response = is_array($data) && is_array($data['response'] ?? null) ? $data['response'] : [];
+        $details = is_array($response['details'] ?? null) ? $response['details'] : [];
+        return is_string($details['field'] ?? null) ? $details['field'] : '';
+    }
+
+    /**
+     * A booking error in the merchant's words, with the step that fixes it.
+     *
+     * A 422 carries a machine-readable code and, when one input is at fault,
+     * details.field; the advice follows those rather than the prose. Older address
+     * refusals name no field but read "Invalid request: to.province: <sentence>";
+     * that becomes "Delivery address province: <sentence>".
      */
     public static function describe_booking_error(WP_Error $error): string {
         $data = $error->get_error_data();
@@ -477,6 +543,9 @@ class SureAsShip_Order_Handler {
         if ((int) (is_array($data) ? ($data['status'] ?? 0) : 0) !== 422 || $raw === '') {
             return $error->get_error_message();
         }
+
+        $field = self::error_field($error);
+        $code = is_string($response['code'] ?? null) ? $response['code'] : '';
 
         $text = (string) preg_replace('/^Invalid request:\s*/', '', $raw);
         $text = (string) preg_replace_callback(
@@ -492,11 +561,27 @@ class SureAsShip_Order_Handler {
             $text .= '.';
         }
 
-        return sprintf(
+        if ($field === self::EXPORT_DECLARATION_FIELD) {
             /* translators: %s: the reason Sure As Ship gave */
-            __('Sure As Ship could not book this shipment. %s Correct the address and book again.', 'sure-as-ship-for-woocommerce'),
-            $text
-        );
+            $format = __('Sure As Ship could not book this shipment. %s Enter the number in "Export declaration number" on this order and book again.', 'sure-as-ship-for-woocommerce');
+        } elseif (strpos($field, 'commodities') === 0) {
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s The customs description is the product name: change it to say plainly what the item is, then book again.', 'sure-as-ship-for-woocommerce');
+        } elseif ($field === 'customs.currency') {
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s', 'sure-as-ship-for-woocommerce');
+        } elseif ($code === 'BYOC_CREDENTIALS_UNAVAILABLE') {
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s Check the carrier account connected to your Sure As Ship account, then book again.', 'sure-as-ship-for-woocommerce');
+        } elseif (preg_match('/^(from|to)\./', $field) || ($field === '' && preg_match('/\b(from|to)\.[a-z_]+/', $raw))) {
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s Correct the address and book again.', 'sure-as-ship-for-woocommerce');
+        } else {
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s', 'sure-as-ship-for-woocommerce');
+        }
+
+        return sprintf($format, $text);
     }
 
     /**
@@ -563,16 +648,22 @@ class SureAsShip_Order_Handler {
             $customs_data['customs_attestation'] = true;
         }
 
-        $customs = [];
+        // Commodity values are in the order's currency; say so, or the API reads them
+        // as the account's billing currency.
+        $customs = [
+            'currency' => strtoupper((string) ($order->get_currency() ?: get_woocommerce_currency())),
+        ];
+        $export_declaration = (string) $order->get_meta(self::EXPORT_DECLARATION_META);
+        if ($export_declaration !== '') {
+            $customs['export_declaration_number'] = $export_declaration;
+        }
         if (!empty($settings['customs_default_purpose'])) {
             $customs['purpose'] = strtoupper((string) $settings['customs_default_purpose']);
         }
         if (!empty($settings['customs_default_terms_of_sale'])) {
             $customs['terms_of_sale'] = strtoupper((string) $settings['customs_default_terms_of_sale']);
         }
-        if (!empty($customs)) {
-            $customs_data['customs'] = $customs;
-        }
+        $customs_data['customs'] = $customs;
 
         return $customs_data;
     }
@@ -648,8 +739,12 @@ class SureAsShip_Order_Handler {
         $order->update_meta_data('_sureasship_tracking_number', $tracking_number);
         $order->update_meta_data('_sureasship_tracking_url', $tracking_url);
         $order->update_meta_data('_sureasship_international', strtoupper((string) $shipment_data['from']['country']) !== strtoupper((string) $shipment_data['to']['country']) ? 'yes' : 'no');
+        // The currency the account is billed in: what the response says, else what the
+        // quote said, else the one last reported. Never the store currency by default.
+        $charged_currency = strtoupper((string) ($response['currency'] ?? '')) ?: strtoupper((string) ($rate_data['currency'] ?? '')) ?: SureAsShip_API::account_currency();
         if (isset($response['price_cents'])) {
             $order->update_meta_data('_sureasship_charged_cents', (string) (int) $response['price_cents']);
+            $order->update_meta_data('_sureasship_charged_currency', $charged_currency);
         }
         $order->delete_meta_data('_sureasship_label_url');
         $order->delete_meta_data('_sureasship_customs_docs');
@@ -678,12 +773,15 @@ class SureAsShip_Order_Handler {
 
         // Charged more than the checkout quote (e.g. the address was reclassified
         // residential): tell the merchant rather than bill silently.
-        if (isset($response['price_cents'], $rate_data['price']) && (int) $response['price_cents'] > (int) round((float) $rate_data['price'] * 100) + 1) {
+        $quoted_currency = strtoupper((string) ($rate_data['currency'] ?? ''));
+        if (isset($response['price_cents'], $rate_data['price'])
+            && ($quoted_currency === '' || $quoted_currency === $charged_currency)
+            && (int) $response['price_cents'] > (int) round((float) $rate_data['price'] * 100) + 1) {
             $order->add_order_note(sprintf(
                 /* translators: 1: amount charged, 2: amount quoted at checkout */
                 __('Sure As Ship charged %1$s for this shipment; the checkout quote was %2$s.', 'sure-as-ship-for-woocommerce'),
-                html_entity_decode(wp_strip_all_tags(wc_price((int) $response['price_cents'] / 100)), ENT_QUOTES, 'UTF-8'),
-                html_entity_decode(wp_strip_all_tags(wc_price((float) $rate_data['price'])), ENT_QUOTES, 'UTF-8')
+                SureAsShip_API::format_money_text((int) $response['price_cents'], $charged_currency),
+                SureAsShip_API::format_money_text((int) round((float) $rate_data['price'] * 100), $charged_currency)
             ));
         }
 
@@ -750,7 +848,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_customs_docs', '_sureasship_international'] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international'] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {
@@ -837,6 +935,7 @@ class SureAsShip_Order_Handler {
             $customs = $this->build_customs($order, strtoupper((string) $from['country']));
             if (!empty($customs['commodities'])) {
                 $request_data['commodities'] = $customs['commodities'];
+                $request_data['customs'] = ['currency' => $customs['customs']['currency']];
             }
         }
 
@@ -851,11 +950,16 @@ class SureAsShip_Order_Handler {
         if (empty($rates)) {
             return new WP_Error('no_rates', __('No shipping rates available for this destination.', 'sure-as-ship-for-woocommerce'));
         }
+        SureAsShip_API::remember_account_currency($rates);
 
         $formatted_rates = [];
         foreach ($rates as $rate) {
             $carrier_code = strtolower((string) ($rate['carrier'] ?? 'canadapost'));
-            $price = ((int) ($rate['price_cents'] ?? 0)) / 100;
+            $price_cents = (int) ($rate['price_cents'] ?? 0);
+            $price = $price_cents / 100;
+            // What the merchant pays, in the account's billing currency — which can
+            // differ from the store's (this screen has no checkout currency guard).
+            $currency = strtoupper((string) ($rate['currency'] ?? ''));
 
             $formatted_rates[] = [
                 'courier_code' => $carrier_code,
@@ -864,7 +968,8 @@ class SureAsShip_Order_Handler {
                 'service_name' => (string) ($rate['name'] ?? ''),
                 'price' => $price,
                 // Plain text: the admin script inserts it with .text(), never as HTML.
-                'price_text' => html_entity_decode(wp_strip_all_tags(wc_price($price)), ENT_QUOTES, 'UTF-8'),
+                'currency' => $currency,
+                'price_text' => SureAsShip_API::format_money_text($price_cents, $currency),
                 'delivery_text' => SureAsShip_Shipping_Method::delivery_estimate_label($rate),
             ];
         }
@@ -1078,6 +1183,8 @@ class SureAsShip_Order_Handler {
             'public_url' => (string) ($return_data['public_url'] ?? ''),
             'expires_at' => (string) ($return_data['expires_at'] ?? ''),
             'cost_cents' => (int) ($return_data['cost_cents'] ?? 0),
+            // Returns are billed in the account's currency; the response does not say which.
+            'currency' => strtoupper((string) ($return_data['currency'] ?? '')) ?: SureAsShip_API::account_currency(),
             'created_at' => wc_format_datetime(new WC_DateTime()),
         ];
         $order->update_meta_data('_sureasship_returns', $returns);

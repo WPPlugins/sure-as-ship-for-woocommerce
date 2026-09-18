@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.5
+Stable tag: 2.0.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,13 @@ Install this plugin and activate it. It switches the old copy off automatically,
 
 == Changelog ==
 
+= 2.0.6 =
+* New: Export declaration number field on the order screen for Canadian exports outside the US (CBSA CERS proof of report), sent with the booking
+* Fix: A refused booking now says what to fix (export declaration, customs description, currency or carrier account) instead of always blaming the address
+* Fix: Customs values are sent with their currency, so they are no longer read as the account's billing currency
+* Fix: Amounts on the order screen (quotes, shipment cost, price breakdown) are shown in the currency your Sure As Ship account is billed in
+* Fix: Checkout checks the currency of every rate, and hides any rate that does not state one
+
 = 2.0.5 =
 * Tweak: Customs item values are sent to Sure As Ship in cents
 
@@ -179,6 +186,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.6 =
+Adds the export declaration number Canadian exports worth CAD 2,000 or more need, and clearer booking errors.
 
 = 2.0.5 =
 Customs item values are sent to Sure As Ship in cents. Required for continued cross-border quotes and bookings.

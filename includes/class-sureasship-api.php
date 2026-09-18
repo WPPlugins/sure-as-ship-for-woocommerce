@@ -18,6 +18,13 @@ class SureAsShip_API {
     private const PRODUCTION_API_URL = 'https://sureasship.com/api/ecommerce/v1';
 
     /**
+     * Option holding the account's billing currency, as last reported by a rate
+     * response. Booking and return responses do not carry one, and the billing
+     * currency is fixed per account, so amounts on the order screen use this.
+     */
+    public const ACCOUNT_CURRENCY_OPTION = 'sureasship_account_currency';
+
+    /**
      * API base URL (E-Commerce API)
      */
     private $api_url;
@@ -299,6 +306,51 @@ class SureAsShip_API {
     }
 
     /**
+     * Remember the billing currency a rate response reported (first rate that has one).
+     *
+     * @param array $rates Raw rate lines from the API.
+     */
+    public static function remember_account_currency(array $rates): void {
+        foreach ($rates as $rate) {
+            $currency = is_array($rate) ? strtoupper(trim((string) ($rate['currency'] ?? ''))) : '';
+            if ($currency !== '') {
+                if (get_option(self::ACCOUNT_CURRENCY_OPTION) !== $currency) {
+                    update_option(self::ACCOUNT_CURRENCY_OPTION, $currency, false);
+                }
+                return;
+            }
+        }
+    }
+
+    /**
+     * The account's billing currency as last reported, or '' when none has been seen.
+     */
+    public static function account_currency(): string {
+        return strtoupper((string) get_option(self::ACCOUNT_CURRENCY_OPTION, ''));
+    }
+
+    /**
+     * Format an amount the Sure As Ship account is billed, in the currency it is
+     * billed in (never assumed to be the store currency). HTML, as wc_price().
+     *
+     * @param string $currency ISO code; '' falls back to the remembered account
+     *                         currency, then the store currency.
+     */
+    public static function format_money(int $cents, string $currency = ''): string {
+        $currency = strtoupper(trim($currency)) ?: self::account_currency();
+        return $currency !== ''
+            ? wc_price($cents / 100, ['currency' => $currency])
+            : wc_price($cents / 100);
+    }
+
+    /**
+     * format_money() as plain text, for order notes and the admin script.
+     */
+    public static function format_money_text(int $cents, string $currency = ''): string {
+        return html_entity_decode(wp_strip_all_tags(self::format_money($cents, $currency)), ENT_QUOTES, 'UTF-8');
+    }
+
+    /**
      * Test API connection
      */
     public function test_connection() {
@@ -444,6 +496,9 @@ class SureAsShip_API {
         $to_country = strtoupper((string) $to_address['country']);
         if ($from_country !== $to_country) {
             $request_data['commodities'] = $this->build_cart_commodities($package['contents'], $from_country);
+            // The cart's values are in the store currency; without this the API reads
+            // them as the account's billing currency and quotes duty on the wrong amount.
+            $request_data['customs'] = ['currency' => strtoupper(get_woocommerce_currency())];
         }
 
         // Add carriers filter if specified
@@ -464,6 +519,7 @@ class SureAsShip_API {
         if (empty($rate_data)) {
             return [];
         }
+        self::remember_account_currency($rate_data);
 
         // Normalize rates to internal format
         $rates = [];

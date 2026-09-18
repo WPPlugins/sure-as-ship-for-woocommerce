@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.6
+Stable tag: 2.0.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 
 == Changelog ==
 
+= 2.0.7 =
+* Fix: Cross-border checkout quotes are refreshed when the cart's value or the store currency changes, so the prepaid duty is never quoted on an old cart value
+
 = 2.0.6 =
 * New: Export declaration number field on the order screen for Canadian exports outside the US (CBSA CERS proof of report), sent with the booking
 * Fix: A refused booking now says what to fix (export declaration, customs description, currency or carrier account) instead of always blaming the address
@@ -186,6 +189,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.7 =
+Cross-border quotes follow coupon and price changes, so the prepaid duty shown at checkout is always current.
 
 = 2.0.6 =
 Adds the export declaration number Canadian exports worth CAD 2,000 or more need, and clearer booking errors.

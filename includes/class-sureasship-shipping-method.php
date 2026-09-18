@@ -1479,7 +1479,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      *
      * Varies on everything that changes the quote: the account (key fingerprint),
      * origin, destination (including company, which drives residential pricing),
-     * every product's weight and dimensions, and the rating settings. Hashed so it
+     * every product's weight, dimensions and line value, the store currency, and the
+     * rating settings. Value and currency matter for a cross-border cart: they are
+     * the customs values the prepaid duty is quoted on, so a coupon or price change
+     * must not serve the old duty. Hashed so it
      * always fits the transient name limit. The shipping cache version is included
      * so WooCommerce's own "clear shipping cache" also clears these.
      */
@@ -1507,6 +1510,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             ]),
             get_option('woocommerce_weight_unit'),
             get_option('woocommerce_dimension_unit'),
+            strtoupper(get_woocommerce_currency()),
             WC_Cache_Helper::get_transient_version('shipping'),
         ];
 
@@ -1522,6 +1526,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 $product->get_length(),
                 $product->get_width(),
                 $product->get_height(),
+                // Customs value sent for cross-border quotes (build_cart_commodities).
+                $item['line_subtotal'] ?? '',
             ]);
         }
 

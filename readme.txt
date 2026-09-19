@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.7
+Stable tag: 2.0.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,11 @@ Install this plugin and activate it. It switches the old copy off automatically,
 
 == Changelog ==
 
+= 2.0.8 =
+* New: When a booking costs more than the checkout quote because of a carrier pickup fee, the order note names the fee
+* Tweak: Carrier Pickup settings say Canada Post pickups are supported, that pickup fees are billed to you once per stop per day (never to customers), and which pickups are free
+* Tweak: Pickup time settings explain that each carrier fits your window to its own collection hours (Canada Post collects 12:00 to 16:00)
+
 = 2.0.7 =
 * Fix: Cross-border checkout quotes are refreshed when the cart's value or the store currency changes, so the prepaid duty is never quoted on an old cart value
 
@@ -189,6 +194,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.8 =
+Canada Post pickups are now scheduled when Carrier Pickup is on. Any pickup fee is billed to you once per stop per day and named in the order note.
 
 = 2.0.7 =
 Cross-border quotes follow coupon and price changes, so the prepaid duty shown at checkout is always current.

@@ -315,7 +315,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'pickup_section_title' => [
                 'title' => __('Carrier Pickup', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'title',
-                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address. FedEx, UPS, and Purolator are supported — Canada Post pickup is not available yet.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address, with Canada Post, FedEx, UPS or Purolator. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per pickup stop per day, never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free.', 'sure-as-ship-for-woocommerce'),
             ],
             'pickup_enabled' => [
                 'title' => __('Enable Pickup', 'sure-as-ship-for-woocommerce'),
@@ -334,13 +334,13 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Pickup Ready Time', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'time',
                 'default' => '09:00',
-                'description' => __('Earliest pickup time, 24-hour HH:MM.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Earliest time the courier may collect, 24-hour HH:MM. Each carrier has its own collection hours and your window is fitted to them, so the pickup may be booked for a narrower time than you enter. Canada Post, for example, collects between 12:00 and 16:00.', 'sure-as-ship-for-woocommerce'),
             ],
             'pickup_close_time' => [
                 'title' => __('Pickup Close Time', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'time',
                 'default' => '17:00',
-                'description' => __('Latest pickup time, 24-hour HH:MM.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Latest time the courier may collect, 24-hour HH:MM. The carrier may book a narrower window than this (see Pickup Ready Time).', 'sure-as-ship-for-woocommerce'),
             ],
 
             'fallback_settings' => [

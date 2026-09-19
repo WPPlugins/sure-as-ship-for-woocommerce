@@ -329,7 +329,8 @@ class SureAsShip_Order_Handler {
 
     /**
      * Build the global carrier-pickup request from plugin settings, or null when
-     * pickup is off. (Canada Post pickup is skipped by the API.)
+     * pickup is off. Sent for every carrier; the API schedules the stop and bills any
+     * pickup fee to the merchant (reported as pickup_fee_cents on the booking).
      */
     private function build_pickup_request(array $from): ?array {
         $s = get_option('woocommerce_sureasship_settings', []);
@@ -771,18 +772,42 @@ class SureAsShip_Order_Handler {
             )
         );
 
-        // Charged more than the checkout quote (e.g. the address was reclassified
-        // residential): tell the merchant rather than bill silently.
+        // Charged more than the checkout quote: tell the merchant rather than bill
+        // silently, naming the carrier pickup fee when that is part of the charge.
+        // The pickup fee is the merchant's, never quoted to the shopper, and billed on
+        // the first booking of the day for a carrier and origin (0 on the rest).
         $quoted_currency = strtoupper((string) ($rate_data['currency'] ?? ''));
-        if (isset($response['price_cents'], $rate_data['price'])
+        $quoted_cents = isset($rate_data['price']) ? (int) round((float) $rate_data['price'] * 100) : null;
+        if (isset($response['price_cents']) && $quoted_cents !== null
             && ($quoted_currency === '' || $quoted_currency === $charged_currency)
-            && (int) $response['price_cents'] > (int) round((float) $rate_data['price'] * 100) + 1) {
-            $order->add_order_note(sprintf(
-                /* translators: 1: amount charged, 2: amount quoted at checkout */
-                __('Sure As Ship charged %1$s for this shipment; the checkout quote was %2$s.', 'sure-as-ship-for-woocommerce'),
-                SureAsShip_API::format_money_text((int) $response['price_cents'], $charged_currency),
-                SureAsShip_API::format_money_text((int) round((float) $rate_data['price'] * 100), $charged_currency)
-            ));
+            && (int) $response['price_cents'] > $quoted_cents + 1) {
+            $charged_cents = (int) $response['price_cents'];
+            $pickup_cents = (int) ($response['pickup_fee_cents'] ?? 0) + (int) ($response['pickup_fee_tax_cents'] ?? 0);
+            if ($pickup_cents > 0 && $charged_cents - $pickup_cents <= $quoted_cents + 1) {
+                $note = sprintf(
+                    /* translators: 1: amount charged, 2: carrier pickup fee including tax, 3: amount quoted at checkout */
+                    __('Sure As Ship charged %1$s for this shipment, including a %2$s carrier pickup fee (charged once per pickup stop, on the first booking of the day; shoppers are never quoted it). The checkout quote was %3$s.', 'sure-as-ship-for-woocommerce'),
+                    SureAsShip_API::format_money_text($charged_cents, $charged_currency),
+                    SureAsShip_API::format_money_text($pickup_cents, $charged_currency),
+                    SureAsShip_API::format_money_text($quoted_cents, $charged_currency)
+                );
+            } elseif ($pickup_cents > 0) {
+                $note = sprintf(
+                    /* translators: 1: amount charged, 2: carrier pickup fee including tax, 3: amount quoted at checkout */
+                    __('Sure As Ship charged %1$s for this shipment, including a %2$s carrier pickup fee; the checkout quote was %3$s.', 'sure-as-ship-for-woocommerce'),
+                    SureAsShip_API::format_money_text($charged_cents, $charged_currency),
+                    SureAsShip_API::format_money_text($pickup_cents, $charged_currency),
+                    SureAsShip_API::format_money_text($quoted_cents, $charged_currency)
+                );
+            } else {
+                $note = sprintf(
+                    /* translators: 1: amount charged, 2: amount quoted at checkout */
+                    __('Sure As Ship charged %1$s for this shipment; the checkout quote was %2$s.', 'sure-as-ship-for-woocommerce'),
+                    SureAsShip_API::format_money_text($charged_cents, $charged_currency),
+                    SureAsShip_API::format_money_text($quoted_cents, $charged_currency)
+                );
+            }
+            $order->add_order_note($note);
         }
 
         $settings = get_option('woocommerce_sureasship_settings', []);

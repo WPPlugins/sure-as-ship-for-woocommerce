@@ -3,7 +3,7 @@
  * Plugin Name: Sure As Ship for WooCommerce
  * Plugin URI: https://sureasship.com/woocommerce
  * Description: Live Canada Post, FedEx, UPS, and Purolator rates at checkout, plus label booking, tracking, and returns from the order screen. Requires a Sure As Ship account.
- * Version: 2.0.8
+ * Version: 2.0.9
  * Author: Sure As Ship
  * Author URI: https://sureasship.com
  * Text Domain: sure-as-ship-for-woocommerce
@@ -45,7 +45,7 @@ if (class_exists('SureAsShip_WooCommerce', false)
 unset($sureasship_legacy_plugin);
 
 // Plugin constants
-define('SUREASSHIP_VERSION', '2.0.8');
+define('SUREASSHIP_VERSION', '2.0.9');
 define('SUREASSHIP_PLUGIN_FILE', __FILE__);
 define('SUREASSHIP_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('SUREASSHIP_PLUGIN_URL', plugin_dir_url(__FILE__));

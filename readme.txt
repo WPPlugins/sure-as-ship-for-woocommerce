@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.8
+Stable tag: 2.0.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -80,7 +80,7 @@ Yes. Create a test API key (it starts with sas_test_). Rates are real, but booki
 
 = What happens if Sure As Ship can't be reached? =
 
-If you enable the fallback, customers see the flat rate you set. You then book those orders from the order screen with "Book with Sure As Ship". If a destination or cart cannot be shipped at all, no Sure As Ship rate is shown.
+If you enable the fallback, customers see the flat rate you set. The same applies if Sure As Ship cannot quote for your account (it is suspended, or it is BYOC-only with no carrier account set up), and an admin notice tells you why. You then book those orders from the order screen with "Book with Sure As Ship". If a destination or cart cannot be shipped at all, no Sure As Ship rate is shown.
 
 = What if a product has no dimensions or weight? =
 
@@ -106,6 +106,11 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.9 =
+* New: The carrier pickup window the carrier agreed to (fitted to its own collection hours) is shown on the order and noted when the shipment is booked
+* Tweak: Pickup notes and settings name the carrier: each carrier makes its own pickup visit and charges its own fee, once per pickup date from each address
+* Fix: When Sure As Ship cannot quote for your account (suspended, or BYOC-only with no carrier account set up), checkout shows your fallback rate instead of no rate at all, and an admin notice says why
 
 = 2.0.8 =
 * New: When a booking costs more than the checkout quote because of a carrier pickup fee, the order note names the fee
@@ -194,6 +199,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.9 =
+Orders show the pickup window the carrier agreed to. If your Sure As Ship account cannot quote, customers see your fallback rate and you get a notice saying why.
 
 = 2.0.8 =
 Canada Post pickups are now scheduled when Carrier Pickup is on. Any pickup fee is billed to you once per stop per day and named in the order note.

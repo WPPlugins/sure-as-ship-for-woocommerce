@@ -29,6 +29,17 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     public const CURRENCY_MISMATCH_OPTION = 'sureasship_currency_mismatch';
 
     /**
+     * Option recording that the API refused to quote for the account itself
+     * (suspended, or BYOC-only with no carrier account), for the admin notice.
+     */
+    public const ACCOUNT_BLOCKED_OPTION = 'sureasship_account_blocked';
+
+    /**
+     * API error codes that refuse the account, not the cart.
+     */
+    private const ACCOUNT_BLOCKED_CODES = ['ACCOUNT_SUSPENDED', 'BYOC_NOT_CONFIGURED'];
+
+    /**
      * API client
      */
     private $api;
@@ -315,7 +326,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'pickup_section_title' => [
                 'title' => __('Carrier Pickup', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'title',
-                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address, with Canada Post, FedEx, UPS or Purolator. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per pickup stop per day, never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address, with Canada Post, FedEx, UPS or Purolator. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per carrier per day from each address (each carrier makes its own stop), never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free.', 'sure-as-ship-for-woocommerce'),
             ],
             'pickup_enabled' => [
                 'title' => __('Enable Pickup', 'sure-as-ship-for-woocommerce'),
@@ -334,7 +345,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Pickup Ready Time', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'time',
                 'default' => '09:00',
-                'description' => __('Earliest time the courier may collect, 24-hour HH:MM. Each carrier has its own collection hours and your window is fitted to them, so the pickup may be booked for a narrower time than you enter. Canada Post, for example, collects between 12:00 and 16:00.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Earliest time the courier may collect, 24-hour HH:MM. Each carrier has its own collection hours and your window is fitted to them, so the pickup may be booked for a narrower time than you enter. Canada Post, for example, collects between 12:00 and 16:00. The window the carrier agreed to is shown on each order once it is booked.', 'sure-as-ship-for-woocommerce'),
             ],
             'pickup_close_time' => [
                 'title' => __('Pickup Close Time', 'sure-as-ship-for-woocommerce'),
@@ -346,19 +357,19 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'fallback_settings' => [
                 'title' => __('Fallback Settings', 'sure-as-ship-for-woocommerce'),
                 'type' => 'title',
-                'description' => __('Shown only when Sure As Ship cannot be reached. When a destination or cart simply cannot be shipped, no rate is shown, so customers never buy shipping you cannot book.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Shown only when Sure As Ship cannot be reached, or cannot quote for your account (suspended, or BYOC-only with no carrier account set up). When a destination or cart simply cannot be shipped, no rate is shown, so customers never buy shipping you cannot book.', 'sure-as-ship-for-woocommerce'),
             ],
             'fallback_enabled' => [
                 'title' => __('Enable Fallback', 'sure-as-ship-for-woocommerce'),
                 'type' => 'checkbox',
-                'label' => __('Show a flat rate if Sure As Ship is unreachable', 'sure-as-ship-for-woocommerce'),
+                'label' => __('Show a flat rate if Sure As Ship is unreachable or cannot quote for your account', 'sure-as-ship-for-woocommerce'),
                 'default' => 'yes',
             ],
             'fallback_cost' => [
                 'title' => __('Fallback Cost', 'sure-as-ship-for-woocommerce'),
                 'type' => 'price',
                 'default' => '15.00',
-                'description' => __('Flat rate to show if the API cannot be reached. Orders placed at this rate are booked from the order screen with "Book with Sure As Ship".', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Flat rate to show if Sure As Ship cannot quote. Orders placed at this rate are booked from the order screen with "Book with Sure As Ship".', 'sure-as-ship-for-woocommerce'),
             ],
             'fallback_label' => [
                 'title' => __('Fallback Label', 'sure-as-ship-for-woocommerce'),
@@ -1230,13 +1241,30 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $status = is_array($data) ? (int) ($data['status'] ?? 0) : 0;
             $this->log_warning('rates.error', $rates->get_error_message());
 
-            // Network failures and server errors mean "unreachable": fallback. A 4xx
-            // means this cart or destination cannot be shipped: no rate at all.
+            // An account the API will not quote for (suspended, or BYOC-only with no
+            // carrier account) gets no Sure As Ship rate, but the merchant's own
+            // fallback still shows so shoppers can check out, and the merchant is told
+            // why. Held for a minute like an outage, so each keystroke does not ask again.
+            $api_code = is_array($data) ? (string) ($data['code'] ?? '') : '';
+            if ($status === 403 && in_array($api_code, self::ACCOUNT_BLOCKED_CODES, true)) {
+                update_option(self::ACCOUNT_BLOCKED_OPTION, ['code' => $api_code], false);
+                set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
+                $this->add_fallback_rate();
+                return;
+            }
+
+            // Network failures and server errors mean "unreachable": fallback. Any
+            // other 4xx means this cart or destination cannot be shipped: no rate at all.
             if ($rates->get_error_code() !== 'no_items' && ($status === 0 || $status >= 500)) {
                 set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
                 $this->add_fallback_rate();
             }
             return;
+        }
+
+        // The API quoted, so the account is no longer refused.
+        if (get_option(self::ACCOUNT_BLOCKED_OPTION)) {
+            delete_option(self::ACCOUNT_BLOCKED_OPTION);
         }
 
         // Cache for 15 minutes; "no carrier serves this" is a real answer too, cached

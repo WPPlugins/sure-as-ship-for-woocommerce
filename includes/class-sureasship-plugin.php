@@ -347,6 +347,21 @@ final class SureAsShip_WooCommerce {
                 ))
             );
         }
+
+        $blocked = get_option(SureAsShip_Shipping_Method::ACCOUNT_BLOCKED_OPTION);
+        if (is_array($blocked) && !empty($blocked['code'])) {
+            $reason = $blocked['code'] === 'BYOC_NOT_CONFIGURED'
+                ? __('your account is on the BYOC-only plan and has no carrier account set up.', 'sure-as-ship-for-woocommerce')
+                : __('your account is suspended. Please contact Sure As Ship support.', 'sure-as-ship-for-woocommerce');
+            printf(
+                '<div class="notice notice-error"><p>%s</p></div>',
+                esc_html(sprintf(
+                    /* translators: %s: why Sure As Ship will not quote, e.g. "your account is suspended." */
+                    __('Sure As Ship rates are not shown at checkout: %s Customers see your fallback rate instead (if it is enabled in Sure As Ship settings), and those orders are not booked automatically.', 'sure-as-ship-for-woocommerce'),
+                    $reason
+                ))
+            );
+        }
     }
 
     /**
@@ -668,6 +683,10 @@ final class SureAsShip_WooCommerce {
                     <p><strong><?php esc_html_e('Service:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html($service); ?></p>
                     <?php if ($booked_at !== ''): ?>
                         <p><strong><?php esc_html_e('Booked:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html($booked_at); ?></p>
+                    <?php endif; ?>
+                    <?php $pickup_window = $order->get_meta(SureAsShip_Order_Handler::PICKUP_WINDOW_META); ?>
+                    <?php if (is_array($pickup_window) && !empty($pickup_window['date'])): ?>
+                        <p><strong><?php esc_html_e('Carrier pickup:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html(SureAsShip_Order_Handler::describe_pickup_window($pickup_window)); ?></p>
                     <?php endif; ?>
                     <?php if ($charged_cents !== '' && $charged_cents !== null): ?>
                         <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money((int) $charged_cents, $account_currency)); ?></p>

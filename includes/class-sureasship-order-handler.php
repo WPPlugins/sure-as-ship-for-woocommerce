@@ -34,6 +34,12 @@ class SureAsShip_Order_Handler {
     public const EXPORT_DECLARATION_FIELD = 'customs.export_declaration_number';
 
     /**
+     * Order meta holding the carrier pickup window the carrier agreed to for this
+     * booking: ['date' => 'Y-m-d', 'ready_time' => 'H:i', 'close_time' => 'H:i'].
+     */
+    public const PICKUP_WINDOW_META = '_sureasship_pickup_window';
+
+    /**
      * Destinations that never need a Canadian export declaration (goods for the US,
      * and Puerto Rico / US Virgin Islands the same way). Only decides whether the
      * order screen offers the field; the API decides whether a booking needs it.
@@ -152,7 +158,7 @@ class SureAsShip_Order_Handler {
         }
 
         if (!$this->get_order_rate_data($order)) {
-            $order->add_order_note(__('Sure As Ship auto-booking skipped: this order was placed at the fallback rate while Sure As Ship was unreachable. Use "Book with Sure As Ship" on the order screen to choose a service.', 'sure-as-ship-for-woocommerce'));
+            $order->add_order_note(__('Sure As Ship auto-booking skipped: this order was placed at the fallback rate because Sure As Ship could not quote it. Use "Book with Sure As Ship" on the order screen to choose a service.', 'sure-as-ship-for-woocommerce'));
             return;
         }
 
@@ -740,6 +746,14 @@ class SureAsShip_Order_Handler {
         $order->update_meta_data('_sureasship_tracking_number', $tracking_number);
         $order->update_meta_data('_sureasship_tracking_url', $tracking_url);
         $order->update_meta_data('_sureasship_international', strtoupper((string) $shipment_data['from']['country']) !== strtoupper((string) $shipment_data['to']['country']) ? 'yes' : 'no');
+        // The pickup window the CARRIER agreed to (fitted to its own hours, so it can be
+        // narrower than the one in the settings). Null when no pickup was scheduled.
+        $pickup_window = self::pickup_window_from_response($response);
+        if ($pickup_window !== null) {
+            $order->update_meta_data(self::PICKUP_WINDOW_META, $pickup_window);
+        } else {
+            $order->delete_meta_data(self::PICKUP_WINDOW_META);
+        }
         // The currency the account is billed in: what the response says, else what the
         // quote said, else the one last reported. Never the store currency by default.
         $charged_currency = strtoupper((string) ($response['currency'] ?? '')) ?: strtoupper((string) ($rate_data['currency'] ?? '')) ?: SureAsShip_API::account_currency();
@@ -775,7 +789,7 @@ class SureAsShip_Order_Handler {
         // Charged more than the checkout quote: tell the merchant rather than bill
         // silently, naming the carrier pickup fee when that is part of the charge.
         // The pickup fee is the merchant's, never quoted to the shopper, and billed on
-        // the first booking of the day for a carrier and origin (0 on the rest).
+        // the first booking of the day for each carrier and origin (0 on the rest).
         $quoted_currency = strtoupper((string) ($rate_data['currency'] ?? ''));
         $quoted_cents = isset($rate_data['price']) ? (int) round((float) $rate_data['price'] * 100) : null;
         if (isset($response['price_cents']) && $quoted_cents !== null
@@ -785,10 +799,11 @@ class SureAsShip_Order_Handler {
             $pickup_cents = (int) ($response['pickup_fee_cents'] ?? 0) + (int) ($response['pickup_fee_tax_cents'] ?? 0);
             if ($pickup_cents > 0 && $charged_cents - $pickup_cents <= $quoted_cents + 1) {
                 $note = sprintf(
-                    /* translators: 1: amount charged, 2: carrier pickup fee including tax, 3: amount quoted at checkout */
-                    __('Sure As Ship charged %1$s for this shipment, including a %2$s carrier pickup fee (charged once per pickup stop, on the first booking of the day; shoppers are never quoted it). The checkout quote was %3$s.', 'sure-as-ship-for-woocommerce'),
+                    /* translators: 1: amount charged, 2: carrier pickup fee including tax, 3: carrier name, 4: amount quoted at checkout */
+                    __('Sure As Ship charged %1$s for this shipment, including a %2$s carrier pickup fee (%3$s charges it once per pickup stop, on the first %3$s booking for that pickup date from this address; shoppers are never quoted it). The checkout quote was %4$s.', 'sure-as-ship-for-woocommerce'),
                     SureAsShip_API::format_money_text($charged_cents, $charged_currency),
                     SureAsShip_API::format_money_text($pickup_cents, $charged_currency),
+                    $carrier_name,
                     SureAsShip_API::format_money_text($quoted_cents, $charged_currency)
                 );
             } elseif ($pickup_cents > 0) {
@@ -810,6 +825,15 @@ class SureAsShip_Order_Handler {
             $order->add_order_note($note);
         }
 
+        if ($pickup_window !== null) {
+            $order->add_order_note(sprintf(
+                /* translators: 1: pickup date and time window, e.g. "September 21, 2026, 12:00–16:00", 2: carrier name */
+                __('Carrier pickup for this shipment: %1$s (the window %2$s agreed to; every %2$s shipment from this address for that pickup date is collected on the same visit, and each carrier makes its own visit).', 'sure-as-ship-for-woocommerce'),
+                self::describe_pickup_window($pickup_window),
+                $carrier_name
+            ));
+        }
+
         $settings = get_option('woocommerce_sureasship_settings', []);
         if ($tracking_number !== '' && ($settings['notify_customer'] ?? 'yes') === 'yes') {
             $order->add_order_note(
@@ -828,6 +852,38 @@ class SureAsShip_Order_Handler {
             'shipment_id'      => $shipment_id,
             'tracking_number'  => $tracking_number,
         ];
+    }
+
+    /**
+     * The agreed pickup window from a create response (pickup_window), normalized to
+     * H:i times, or null when the response has none or it is malformed.
+     *
+     * @return array{date: string, ready_time: string, close_time: string}|null
+     */
+    public static function pickup_window_from_response(array $response): ?array {
+        $window = $response['pickup_window'] ?? null;
+        if (!is_array($window)) {
+            return null;
+        }
+        $date = (string) ($window['date'] ?? '');
+        $ready = substr((string) ($window['ready_time'] ?? ''), 0, 5);
+        $close = substr((string) ($window['close_time'] ?? ''), 0, 5);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !preg_match('/^\d{2}:\d{2}$/', $ready) || !preg_match('/^\d{2}:\d{2}$/', $close)) {
+            return null;
+        }
+        return ['date' => $date, 'ready_time' => $ready, 'close_time' => $close];
+    }
+
+    /**
+     * A stored pickup window for display: "September 21, 2026, 12:00–16:00" (the date
+     * in the site's date format).
+     */
+    public static function describe_pickup_window(array $window): string {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d', (string) ($window['date'] ?? ''), wp_timezone());
+        $date_text = $date instanceof DateTimeImmutable
+            ? wp_date((string) get_option('date_format', 'F j, Y'), $date->getTimestamp() + 12 * HOUR_IN_SECONDS)
+            : (string) ($window['date'] ?? '');
+        return sprintf('%s, %s–%s', $date_text, (string) ($window['ready_time'] ?? ''), (string) ($window['close_time'] ?? ''));
     }
 
     /**
@@ -873,7 +929,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international'] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {

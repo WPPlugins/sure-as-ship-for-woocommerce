@@ -127,6 +127,7 @@ final class SureAsShip_WooCommerce {
         // AJAX handlers (logged-in store staff only)
         add_action('wp_ajax_sureasship_book_shipment', [$this, 'ajax_book_shipment']);
         add_action('wp_ajax_sureasship_void_shipment', [$this, 'ajax_void_shipment']);
+        add_action('wp_ajax_sureasship_refresh_tracking', [$this, 'ajax_refresh_tracking']);
         add_action('wp_ajax_sureasship_test_connection', [$this, 'ajax_test_connection']);
         add_action('wp_ajax_sureasship_get_quote', [$this, 'ajax_get_quote']);
         add_action('wp_ajax_sureasship_book_with_service', [$this, 'ajax_book_with_service']);
@@ -215,6 +216,8 @@ final class SureAsShip_WooCommerce {
                 'book_shipment' => __('Book Shipment', 'sure-as-ship-for-woocommerce'),
                 'book_with_sas' => __('Book with Sure As Ship', 'sure-as-ship-for-woocommerce'),
                 'void_shipment' => __('Void Shipment', 'sure-as-ship-for-woocommerce'),
+                'refresh_tracking' => __('Refresh tracking', 'sure-as-ship-for-woocommerce'),
+                'refreshing_tracking' => __('Refreshing tracking...', 'sure-as-ship-for-woocommerce'),
                 'create_return_label' => __('Create Return Label', 'sure-as-ship-for-woocommerce'),
                 'create_return_qr' => __('Create Return QR', 'sure-as-ship-for-woocommerce'),
                 'no_rates' => __('No shipping rates available.', 'sure-as-ship-for-woocommerce'),
@@ -638,6 +641,67 @@ final class SureAsShip_WooCommerce {
     }
 
     /**
+     * A shipment's status pill: the server's display_status label, coloured by its key.
+     * Booked when the store has no API key to ask with.
+     *
+     * @param array|null $view From SureAsShip_Order_Handler::get_tracking_view().
+     */
+    private function render_status_pill(?array $view, int $index): void {
+        $key = $view['key'] ?? 'booked';
+        $label = $view['label'] ?? __('Booked', 'sure-as-ship-for-woocommerce');
+        printf(
+            '<span class="sureasship-status status-%1$s" data-shipment-index="%2$d">%3$s</span>',
+            esc_attr(sanitize_html_class($key)),
+            $index,
+            esc_html($label)
+        );
+    }
+
+    /**
+     * The scans under a shipment (newest first), or why there are none. Escaped here;
+     * the refresh reply sends the same markup.
+     *
+     * @param array $view From SureAsShip_Order_Handler::get_tracking_view().
+     */
+    private function tracking_events_html(array $shipment, array $view): string {
+        $events = is_array($view['events'] ?? null) ? $view['events'] : [];
+        $html = '';
+
+        if ($view['error'] !== '') {
+            $html .= '<p class="sureasship-tracking-error">' . esc_html($view['error']) . '</p>';
+        } elseif (empty($view['tracked'])) {
+            return '<p class="sureasship-no-tracking">' . esc_html__('This service has no tracking.', 'sure-as-ship-for-woocommerce') . '</p>';
+        } elseif (!SureAsShip_Order_Handler::is_trackable($shipment)) {
+            return $html;
+        } elseif (empty($events)) {
+            $html .= '<p class="sureasship-no-scans">' . esc_html__('No scans from the carrier yet.', 'sure-as-ship-for-woocommerce') . '</p>';
+        }
+
+        if (empty($events)) {
+            return $html;
+        }
+
+        $format = get_option('date_format') . ' ' . get_option('time_format');
+        $html .= '<details class="sureasship-scans" open><summary>'
+            /* translators: %d: number of carrier scans */
+            . esc_html(sprintf(_n('Tracking history (%d scan)', 'Tracking history (%d scans)', count($events), 'sure-as-ship-for-woocommerce'), count($events)))
+            . '</summary><ol class="sureasship-scan-list">';
+        foreach ($events as $event) {
+            $time = strtotime((string) $event['timestamp']);
+            $html .= '<li class="sureasship-scan">'
+                . '<span class="sureasship-scan-description">' . esc_html((string) $event['description']) . '</span>';
+            if ((string) $event['location'] !== '') {
+                $html .= ' <span class="sureasship-scan-location">' . esc_html((string) $event['location']) . '</span>';
+            }
+            if ($time !== false) {
+                $html .= ' <time class="sureasship-scan-time" datetime="' . esc_attr(gmdate('c', $time)) . '">' . esc_html((string) wp_date($format, $time)) . '</time>';
+            }
+            $html .= '</li>';
+        }
+        return $html . '</ol></details>';
+    }
+
+    /**
      * Render order meta box
      */
     public function render_order_meta_box($post_or_order) {
@@ -672,13 +736,24 @@ final class SureAsShip_WooCommerce {
             }
         }
 
+        // Where each shipment is, as the server says (display_status), one per shipment.
+        $tracking_views = $is_booked && $this->api->is_configured()
+            ? array_map([$handler, 'get_tracking_view'], $shipments)
+            : [];
+        // A booking is ONE multi-piece shipment (one tracking number + one multi-page
+        // label). Orders booked by 1.7.x and earlier may carry several shipment entries;
+        // those render one row each, with their own status.
+        $is_legacy_multi = count($shipments) > 1;
+
         ?>
         <div class="sureasship-meta-box">
             <?php if ($is_booked): ?>
                 <div class="sureasship-shipment-info">
-                    <p><strong><?php esc_html_e('Status:', 'sure-as-ship-for-woocommerce'); ?></strong>
-                        <span class="sureasship-status booked"><?php esc_html_e('Booked', 'sure-as-ship-for-woocommerce'); ?></span>
-                    </p>
+                    <?php if (!$is_legacy_multi): ?>
+                        <p><strong><?php esc_html_e('Status:', 'sure-as-ship-for-woocommerce'); ?></strong>
+                            <?php $this->render_status_pill($tracking_views[0] ?? null, 0); ?>
+                        </p>
+                    <?php endif; ?>
                     <p><strong><?php esc_html_e('Carrier:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html($carrier); ?></p>
                     <p><strong><?php esc_html_e('Service:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html($service); ?></p>
                     <?php if ($booked_at !== ''): ?>
@@ -698,10 +773,6 @@ final class SureAsShip_WooCommerce {
                         $this->render_breakdown_toggle($breakdown, ($charged_cents !== '' && $charged_cents !== null) ? (int) $charged_cents : null, $account_currency);
                     }
 
-                    // A booking is ONE multi-piece shipment (one tracking number + one
-                    // multi-page label). Orders booked by 1.7.x and earlier may carry
-                    // several shipment entries; those render one row each.
-                    $is_legacy_multi = count($shipments) > 1;
                     $primary = $shipments[0];
                     $pieces = (!empty($primary['packages']) && is_array($primary['packages'])) ? $primary['packages'] : [];
                     $piece_count = $is_legacy_multi
@@ -723,6 +794,7 @@ final class SureAsShip_WooCommerce {
                                     <div class="sureasship-package-header">
                                         <?php /* translators: %d: package number */ ?>
                                         <strong><?php echo esc_html(sprintf(__('Package %d', 'sure-as-ship-for-woocommerce'), (int) ($shipment['package_index'] ?? ($index + 1)))); ?></strong>
+                                        <?php $this->render_status_pill($tracking_views[$index] ?? null, (int) $index); ?>
                                     </div>
                                 <?php endif; ?>
                                 <div class="sureasship-tracking-info">
@@ -751,6 +823,19 @@ final class SureAsShip_WooCommerce {
                                                 <?php if (!empty($piece['weight'])): ?><span class="sureasship-weight"><?php echo esc_html((string) $piece['weight']); ?></span><?php endif; ?>
                                             </div>
                                         <?php endforeach; ?>
+                                    </div>
+                                <?php endif; ?>
+                                <?php if (isset($tracking_views[$index])): ?>
+                                    <div class="sureasship-tracking">
+                                        <div class="sureasship-tracking-events" data-shipment-index="<?php echo esc_attr((string) $index); ?>">
+                                            <?php echo $this->tracking_events_html($shipment, $tracking_views[$index]); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped where it is built. ?>
+                                        </div>
+                                        <?php if (SureAsShip_Order_Handler::is_trackable($shipment) && !empty($tracking_views[$index]['tracked'])): ?>
+                                            <button type="button" class="button button-small sureasship-refresh-tracking" data-order-id="<?php echo esc_attr((string) $order_id); ?>" data-shipment-index="<?php echo esc_attr((string) $index); ?>">
+                                                <?php esc_html_e('Refresh tracking', 'sure-as-ship-for-woocommerce'); ?>
+                                            </button>
+                                            <p class="sureasship-tracking-message" role="status"></p>
+                                        <?php endif; ?>
                                     </div>
                                 <?php endif; ?>
                             </div>
@@ -1139,8 +1224,45 @@ final class SureAsShip_WooCommerce {
             wp_send_json_error(['message' => $result->get_error_message()]);
         }
 
+        // The carrier did not confirm: pass the API's warning on, never "voided successfully".
+        if (!empty($result['warnings'])) {
+            wp_send_json_success([
+                'message' => implode("\n", $result['warnings']),
+                'carrier_unconfirmed' => true,
+            ]);
+        }
+
         wp_send_json_success([
             'message' => __('Shipment voided successfully.', 'sure-as-ship-for-woocommerce'),
+            'carrier_unconfirmed' => false,
+        ]);
+    }
+
+    /**
+     * AJAX: Refresh tracking — ask the carrier now, as the web's button does, and answer
+     * with the server's message, the new pill and the scans.
+     */
+    public function ajax_refresh_tracking() {
+        $order = $this->ajax_order_or_die();
+
+        $handler = new SureAsShip_Order_Handler($this->api);
+        $shipments = $handler->get_shipments($order);
+        $index = absint($this->post_text('shipment_index', '0'));
+        if (!isset($shipments[$index])) {
+            wp_send_json_error(['message' => __('Shipment not found on this order.', 'sure-as-ship-for-woocommerce')], 404);
+        }
+
+        $result = $handler->refresh_tracking($shipments[$index]);
+        if (is_wp_error($result)) {
+            wp_send_json_error(['message' => $result->get_error_message()]);
+        }
+
+        wp_send_json_success([
+            'message' => $result['message'],
+            'refreshed' => $result['refreshed'],
+            'new_events' => $result['new_events'],
+            'display_status' => ['key' => $result['view']['key'], 'label' => $result['view']['label']],
+            'events_html' => $this->tracking_events_html($shipments[$index], $result['view']),
         ]);
     }
 

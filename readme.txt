@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.9
+Stable tag: 2.0.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,6 +24,7 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 * Download labels; Canada Post QR codes for printing at a post office
 * Return labels and Canada Post return QR codes
 * Tracking number added to the order, the customer's order page and their emails
+* Where each parcel is (Delivered, In transit, Out for delivery…) and its carrier scans on the order screen, with a Refresh tracking button
 * Several ship-from locations, chosen per order
 * Optional box packing into the box sizes you use
 * Customs information for cross-border shipments, with per-product HS codes
@@ -41,8 +42,8 @@ This plugin needs the Sure As Ship API (https://sureasship.com/api/ecommerce/v1)
 
 * **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination postal code, city, province, country and company name; the weight and dimensions of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code and country of manufacture is also sent, so prepaid US duties can be estimated. No customer name, street address, email or phone number is sent to get rates.
 * **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights and dimensions; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code and country of manufacture.
-* **When you test the connection, save settings, or open an order**: your API key, to read your account's name, billing status and allowed ship-from countries, and the order's labels and customs documents.
-* **When you create a return, void a shipment or download a label**: the Sure As Ship shipment or return ID.
+* **When you test the connection, save settings, or open an order**: your API key, to read your account's name, billing status and allowed ship-from countries, and the order's labels, customs documents, and each shipment's status and carrier scans.
+* **When you create a return, void a shipment, download a label or click Refresh tracking**: the Sure As Ship shipment or return ID. Refresh tracking asks Sure As Ship to check with the carrier now.
 
 Sure As Ship passes shipment details to the carrier you choose (Canada Post, FedEx, UPS or Purolator) so it can carry the parcel.
 
@@ -106,6 +107,12 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.10 =
+* New: The order screen shows where each parcel is (Delivered, In transit, Out for delivery and so on) as Sure As Ship reports it, instead of always saying Booked
+* New: Carrier scans (what happened, where and when) are listed under each shipment, and a Refresh tracking button checks with the carrier now
+* Tweak: A service without tracking (Canada Post Small Packet) says so and offers no refresh
+* Fix: When the carrier hasn't confirmed a void, Void Shipment says so (the label may still be live, so don't use it) and notes it on the order, instead of reporting success
 
 = 2.0.9 =
 * New: The carrier pickup window the carrier agreed to (fitted to its own collection hours) is shown on the order and noted when the shipment is booked
@@ -199,6 +206,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.10 =
+The order screen shows where each parcel is (Delivered, In transit and so on), with its carrier scans and a Refresh tracking button. Void Shipment warns you when the carrier hasn't confirmed.
 
 = 2.0.9 =
 Orders show the pickup window the carrier agreed to. If your Sure As Ship account cannot quote, customers see your fallback rate and you get a notice saying why.

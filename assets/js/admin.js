@@ -64,6 +64,7 @@
             $(document).on('click', '.sureasship-test-connection', this.testConnection.bind(this));
             $(document).on('click', '.sureasship-book-shipment', this.bookShipment.bind(this));
             $(document).on('click', '.sureasship-void-shipment', this.voidShipment.bind(this));
+            $(document).on('click', '.sureasship-refresh-tracking', this.refreshTracking.bind(this));
             $(document).on('click', '.sureasship-get-quote', this.getQuote.bind(this));
 
             $(document).on('click', '.sureasship-modal-close, .sureasship-modal-cancel', this.closeModal.bind(this));
@@ -223,6 +224,11 @@
             this.post('sureasship_void_shipment', { order_id: orderId })
                 .done(function (response) {
                     if (response.success) {
+                        // The carrier has not confirmed: the label may still be live. Say so
+                        // (in the API's words) before the page reloads; it is also an order note.
+                        if (response.data && response.data.carrier_unconfirmed) {
+                            window.alert(response.data.message);
+                        }
                         window.location.reload();
                         return;
                     }
@@ -232,6 +238,40 @@
                 .fail(function () {
                     window.alert(t('error'));
                     SureAsShip.clearBusy($button, t('void_shipment', 'Void Shipment'));
+                });
+        },
+
+        // Ask the carrier now and show the server's own sentence in the status region,
+        // with the new pill and scans; the page is not reloaded.
+        refreshTracking: function (e) {
+            e.preventDefault();
+
+            var $button = $(e.currentTarget);
+            var index = String($button.data('shipment-index'));
+            var $message = $button.siblings('.sureasship-tracking-message');
+
+            this.setBusy($button, t('refreshing_tracking', 'Refreshing tracking...'));
+            $message.removeClass('is-error').text('');
+
+            this.post('sureasship_refresh_tracking', { order_id: $button.data('order-id'), shipment_index: index })
+                .done(function (response) {
+                    if (!response.success) {
+                        $message.addClass('is-error').text(errorMessage(response));
+                        return;
+                    }
+                    var status = response.data.display_status || {};
+                    $('.sureasship-status[data-shipment-index="' + index + '"]')
+                        .attr('class', 'sureasship-status status-' + String(status.key || 'booked').replace(/[^a-z_]/g, ''))
+                        .text(status.label || '');
+                    // Built and escaped by PHP (tracking_events_html), the same markup the page renders.
+                    $('.sureasship-tracking-events[data-shipment-index="' + index + '"]').html(response.data.events_html || '');
+                    $message.text(response.data.message || '');
+                })
+                .fail(function () {
+                    $message.addClass('is-error').text(t('error'));
+                })
+                .always(function () {
+                    SureAsShip.clearBusy($button, t('refresh_tracking', 'Refresh tracking'));
                 });
         },
 

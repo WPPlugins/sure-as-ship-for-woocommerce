@@ -98,6 +98,138 @@ class SureAsShip_Order_Handler {
         return [];
     }
 
+    // ------------------------------------------------------------------
+    // Tracking status
+    // ------------------------------------------------------------------
+
+    /** How long the order screen reuses a tracking answer. "Refresh tracking" skips it. */
+    private const TRACKING_CACHE_SECONDS = 5 * MINUTE_IN_SECONDS;
+
+    /** A failed read is retried sooner, but not on every page view of an outage. */
+    private const TRACKING_ERROR_CACHE_SECONDS = MINUTE_IN_SECONDS;
+
+    /**
+     * Whether the API can follow this shipment: it has a tracking number and its service
+     * issues tracking (Canada Post Small Packet does not, and books with no number).
+     */
+    public static function is_trackable(array $shipment): bool {
+        return (string) ($shipment['tracking_number'] ?? '') !== '' && ($shipment['tracked'] ?? true) !== false;
+    }
+
+    /**
+     * The status pill and scans for one shipment. The pill is the server's
+     * display_status (the rule every surface shows); it is never rebuilt here from the
+     * tracking status. An untracked shipment shows its booking status and no scans.
+     *
+     * Read by shipment id (GET /shipments/{id}), never by tracking number: numbers are
+     * not unique within an account (the Canada Post sandbox gives every shipment
+     * 123456789012), and a lookup by number answered with a voided shipment's
+     * "Cancelled" for the booking that replaced it (cleanroom, 2026-09-28).
+     *
+     * @return array{key: string, label: string, tracked: bool, events: array<int, array{description: string, location: string, timestamp: string}>, error: string}
+     */
+    public function get_tracking_view(array $shipment): array {
+        $cache_key = $this->tracking_cache_key($shipment);
+        $cached = get_transient($cache_key);
+        if (is_array($cached) && isset($cached['key'], $cached['label'])) {
+            return $cached;
+        }
+
+        $response = $this->api->get_shipment((string) ($shipment['shipment_id'] ?? ''), 10);
+        if (is_wp_error($response)) {
+            $view = self::tracking_error_view($response, self::is_trackable($shipment));
+        } else {
+            $details = $response['shipment'] ?? $response['data']['shipment'] ?? null;
+            $details = is_array($details) ? $details : [];
+            $view = self::tracking_view_from($details, (bool) ($details['tracked'] ?? self::is_trackable($shipment)));
+        }
+
+        set_transient($cache_key, $view, $view['error'] === '' ? self::TRACKING_CACHE_SECONDS : self::TRACKING_ERROR_CACHE_SECONDS);
+        return $view;
+    }
+
+    /**
+     * Ask the carrier now (the web's "Refresh tracking"), by shipment id, and keep the
+     * tracking it answers with for the order screen.
+     *
+     * @return array{message: string, refreshed: bool, new_events: int, view: array}|WP_Error
+     */
+    public function refresh_tracking(array $shipment) {
+        if (!self::is_trackable($shipment)) {
+            return new WP_Error('not_trackable', __('This shipment has no tracking to refresh.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        $response = $this->api->refresh_tracking((string) ($shipment['shipment_id'] ?? ''));
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $tracking = $response['tracking'] ?? null;
+        if (is_array($tracking)) {
+            $view = self::tracking_view_from(['display_status' => $tracking['display_status'] ?? null, 'tracking_events' => $tracking['events'] ?? []], true);
+            set_transient($this->tracking_cache_key($shipment), $view, self::TRACKING_CACHE_SECONDS);
+        } else {
+            delete_transient($this->tracking_cache_key($shipment));
+            $view = $this->get_tracking_view($shipment);
+        }
+
+        $message = (string) ($response['message'] ?? '');
+        return [
+            // The server's own sentence, the same one the web shows.
+            'message' => $message !== '' ? $message : __('Tracking refreshed.', 'sure-as-ship-for-woocommerce'),
+            'refreshed' => (bool) ($response['refreshed'] ?? false),
+            'new_events' => (int) ($response['new_events'] ?? 0),
+            'view' => $view,
+        ];
+    }
+
+    private function tracking_cache_key(array $shipment): string {
+        return 'sureasship_trk_' . md5($this->api->key_fingerprint() . '|' . (string) ($shipment['shipment_id'] ?? ''));
+    }
+
+    /**
+     * Normalize a GET /shipments/{id} shipment (display_status, tracking_events) for display.
+     */
+    private static function tracking_view_from(array $body, bool $tracked): array {
+        $display = is_array($body['display_status'] ?? null) ? $body['display_status'] : [];
+        $key = sanitize_key((string) ($display['key'] ?? ''));
+        $label = trim((string) ($display['label'] ?? ''));
+        if ($key === '' || $label === '') {
+            // Only an API older than 2026-09-27 answers without one; the shipment is booked.
+            $key = 'booked';
+            $label = __('Booked', 'sure-as-ship-for-woocommerce');
+        }
+
+        $events = [];
+        foreach ((is_array($body['tracking_events'] ?? null) ? $body['tracking_events'] : []) as $event) {
+            if (!is_array($event)) {
+                continue;
+            }
+            $events[] = [
+                'description' => (string) ($event['description'] ?? ''),
+                'location' => (string) ($event['location'] ?? ''),
+                'timestamp' => (string) ($event['timestamp'] ?? ''),
+            ];
+        }
+
+        return ['key' => $key, 'label' => $label, 'tracked' => $tracked, 'events' => $events, 'error' => ''];
+    }
+
+    /**
+     * What the order screen shows when tracking could not be read: the booking status
+     * the order already records, and why there is nothing newer.
+     */
+    private static function tracking_error_view(WP_Error $error, bool $tracked): array {
+        return [
+            'key' => 'booked',
+            'label' => __('Booked', 'sure-as-ship-for-woocommerce'),
+            'tracked' => $tracked,
+            'events' => [],
+            /* translators: %s: error message */
+            'error' => sprintf(__('Tracking could not be loaded: %s', 'sure-as-ship-for-woocommerce'), $error->get_error_message()),
+        ];
+    }
+
     /**
      * Check if order uses SureAsShip shipping
      */
@@ -728,6 +860,8 @@ class SureAsShip_Order_Handler {
         $shipments = [[
             'shipment_id'     => $shipment_id,
             'tracking_number' => $tracking_number,
+            // False for a service with no tracking (Canada Post Small Packet).
+            'tracked'         => (bool) ($response['tracked'] ?? true),
             'qr_code_url'     => $qr_code_url,
             'tracking_url'    => $tracking_url,
             'package_index'   => 1,
@@ -907,6 +1041,7 @@ class SureAsShip_Order_Handler {
             $remaining = [];
             $voided_count = 0;
             $errors = [];
+            $warnings = [];
 
             foreach ($shipments as $index => $shipment) {
                 $response = $this->api->void_shipment((string) $shipment['shipment_id']);
@@ -921,6 +1056,16 @@ class SureAsShip_Order_Handler {
                     );
                 } else {
                     $voided_count++;
+                    if (self::void_unconfirmed($response)) {
+                        $message = trim((string) ($response['message'] ?? ''));
+                        if ($message === '') {
+                            $message = __("Cancelled in Sure As Ship, but the carrier hasn't confirmed the cancellation, so the label may still be live. Don't use it.", 'sure-as-ship-for-woocommerce');
+                        }
+                        $warnings[] = count($shipments) > 1
+                            /* translators: 1: package number, 2: the API's warning */
+                            ? sprintf(__('Package %1$d: %2$s', 'sure-as-ship-for-woocommerce'), (int) ($shipment['package_index'] ?? $index + 1), $message)
+                            : $message;
+                    }
                 }
             }
 
@@ -953,10 +1098,29 @@ class SureAsShip_Order_Handler {
                 ));
             }
 
-            return ['success' => true, 'voided_count' => $voided_count];
+            // The carrier did not confirm: the label may still be live, so say so on the
+            // order, in the API's words, and to whoever clicked Void.
+            foreach ($warnings as $warning) {
+                $order->add_order_note($warning);
+            }
+
+            return ['success' => true, 'voided_count' => $voided_count, 'warnings' => $warnings];
         } finally {
             $this->release_lock($order);
         }
+    }
+
+    /**
+     * Whether a successful void reply says the carrier has not confirmed the cancellation
+     * (the label may still be live). `carrier_unconfirmed` is the signal; an API older
+     * than 2026-09-27 sends only voided_with_carrier, where false means the same, and a
+     * reply with neither (e.g. "already voided") is confirmed.
+     */
+    public static function void_unconfirmed(array $response): bool {
+        if (array_key_exists('carrier_unconfirmed', $response)) {
+            return (bool) $response['carrier_unconfirmed'];
+        }
+        return array_key_exists('voided_with_carrier', $response) && $response['voided_with_carrier'] === false;
     }
 
     // ------------------------------------------------------------------

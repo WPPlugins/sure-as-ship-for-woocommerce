@@ -30,9 +30,85 @@
     text-transform: uppercase;
 }
 
-.sureasship-status.booked {
+/* Coloured by the server's display_status key (same palette as the Shopify app). */
+.sureasship-status.status-booked,
+.sureasship-status.status-delivered {
     background: #d4edda;
     color: #155724;
+}
+
+.sureasship-status.status-pickup_scheduled,
+.sureasship-status.status-pickup,
+.sureasship-status.status-in_transit,
+.sureasship-status.status-out_for_delivery {
+    background: #e6f3ff;
+    color: #0055aa;
+}
+
+.sureasship-status.status-delivery_attempted {
+    background: #fff8e6;
+    color: #7a5a00;
+}
+
+.sureasship-status.status-exception,
+.sureasship-status.status-cancelled,
+.sureasship-status.status-failed {
+    background: #f8d7da;
+    color: #721c24;
+}
+
+.sureasship-status.status-draft {
+    background: #f1f1f1;
+    color: #4a4d50;
+}
+
+.sureasship-package-header .sureasship-status {
+    margin-left: 6px;
+}
+
+.sureasship-tracking {
+    margin-top: 8px;
+}
+
+.sureasship-tracking-events p {
+    margin: 4px 0;
+    font-size: 12px;
+    color: #50575e;
+}
+
+.sureasship-tracking-events .sureasship-tracking-error,
+.sureasship-tracking-message.is-error {
+    color: #8a2424;
+}
+
+.sureasship-scans summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.sureasship-scan-list {
+    margin: 6px 0 6px 18px;
+    font-size: 12px;
+}
+
+.sureasship-scan-list li {
+    margin-bottom: 4px;
+}
+
+.sureasship-scan-location,
+.sureasship-scan-time {
+    display: block;
+    color: #50575e;
+}
+
+.sureasship-tracking-message {
+    margin: 4px 0 0;
+    font-size: 12px;
+}
+
+.sureasship-tracking-message:empty {
+    display: none;
 }
 
 .sureasship-status.pending {

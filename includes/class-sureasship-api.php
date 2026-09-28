@@ -779,10 +779,11 @@ class SureAsShip_API {
      * Get shipment details
      *
      * @param string $shipment_id Shipment ID
+     * @param int $timeout Seconds; the order screen passes a short one.
      * @return array|WP_Error
      */
-    public function get_shipment(string $shipment_id) {
-        return $this->request('GET', "/shipments/{$shipment_id}");
+    public function get_shipment(string $shipment_id, int $timeout = 30) {
+        return $this->request('GET', "/shipments/{$shipment_id}", [], $timeout);
     }
 
     /**
@@ -793,6 +794,18 @@ class SureAsShip_API {
      */
     public function track_shipment(string $tracking_number) {
         return $this->request('GET', "/tracking/{$tracking_number}");
+    }
+
+    /**
+     * Ask the carrier for tracking now, as the web's "Refresh tracking" button does:
+     * { refreshed, new_events, message, tracking }. Keyed by shipment id, not tracking
+     * number (numbers repeat). 429 after 10 per shipment per 10 minutes.
+     *
+     * @param string $shipment_id Shipment ID
+     * @return array|WP_Error
+     */
+    public function refresh_tracking(string $shipment_id) {
+        return $this->request('POST', '/shipments/' . rawurlencode($shipment_id) . '/tracking/refresh');
     }
 
     /**

@@ -130,15 +130,18 @@
                 .done(function (response) {
                     if (response.success) {
                         $result.addClass('success').text(response.data.message);
-                        if (response.data.warning) {
-                            var $warning = $('<div class="sureasship-connection-warning"></div>');
-                            $warning.append(document.createTextNode(response.data.warning.message + ' '));
+                        var warnings = response.data.warnings || (response.data.warning ? [response.data.warning] : []);
+                        var $after = $result;
+                        $.each(warnings, function (i, warning) {
+                            var $warning = $('<div class="sureasship-connection-warning" role="status"></div>');
+                            $warning.append(document.createTextNode(warning.message + ' '));
                             $('<a target="_blank" rel="noopener noreferrer"></a>')
-                                .attr('href', response.data.warning.url)
-                                .text(response.data.warning.link_text)
+                                .attr('href', warning.url)
+                                .text(warning.link_text)
                                 .appendTo($warning);
-                            $result.after($warning);
-                        }
+                            $after.after($warning);
+                            $after = $warning;
+                        });
                     } else {
                         $result.addClass('error').text(errorMessage(response));
                     }
@@ -224,9 +227,10 @@
             this.post('sureasship_void_shipment', { order_id: orderId })
                 .done(function (response) {
                     if (response.success) {
-                        // The carrier has not confirmed: the label may still be live. Say so
-                        // (in the API's words) before the page reloads; it is also an order note.
-                        if (response.data && response.data.carrier_unconfirmed) {
+                        // The carrier has not confirmed (the label may still be live) or would
+                        // not cancel the pickup (a driver may come). Say so (in the API's words)
+                        // before the page reloads; it is also an order note.
+                        if (response.data && (response.data.carrier_unconfirmed || response.data.pickup_still_scheduled)) {
                             window.alert(response.data.message);
                         }
                         window.location.reload();

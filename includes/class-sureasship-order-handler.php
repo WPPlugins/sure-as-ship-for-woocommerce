@@ -1042,6 +1042,8 @@ class SureAsShip_Order_Handler {
             $voided_count = 0;
             $errors = [];
             $warnings = [];
+            $carrier_unconfirmed = false;
+            $pickup_still_scheduled = false;
 
             foreach ($shipments as $index => $shipment) {
                 $response = $this->api->void_shipment((string) $shipment['shipment_id']);
@@ -1056,10 +1058,23 @@ class SureAsShip_Order_Handler {
                     );
                 } else {
                     $voided_count++;
-                    if (self::void_unconfirmed($response)) {
+                    $unconfirmed = self::void_unconfirmed($response);
+                    // The label voided (or not), but the carrier refused to cancel the pickup:
+                    // it is still scheduled and a driver may come. A warning even on a clean void.
+                    $pickup_still = !empty($response['pickup_still_scheduled']);
+                    $carrier_unconfirmed = $carrier_unconfirmed || $unconfirmed;
+                    $pickup_still_scheduled = $pickup_still_scheduled || $pickup_still;
+                    if ($unconfirmed || $pickup_still) {
                         $message = trim((string) ($response['message'] ?? ''));
                         if ($message === '') {
-                            $message = __("Cancelled in Sure As Ship, but the carrier hasn't confirmed the cancellation, so the label may still be live. Don't use it.", 'sure-as-ship-for-woocommerce');
+                            $fallback = [];
+                            if ($unconfirmed) {
+                                $fallback[] = __("Cancelled in Sure As Ship, but the carrier hasn't confirmed the cancellation, so the label may still be live. Don't use it.", 'sure-as-ship-for-woocommerce');
+                            }
+                            if ($pickup_still) {
+                                $fallback[] = __("The carrier would not cancel this shipment's pickup. It is still scheduled, so the driver may still come.", 'sure-as-ship-for-woocommerce');
+                            }
+                            $message = implode(' ', $fallback);
                         }
                         $warnings[] = count($shipments) > 1
                             /* translators: 1: package number, 2: the API's warning */
@@ -1098,13 +1113,20 @@ class SureAsShip_Order_Handler {
                 ));
             }
 
-            // The carrier did not confirm: the label may still be live, so say so on the
-            // order, in the API's words, and to whoever clicked Void.
+            // The carrier did not confirm (the label may still be live) or would not cancel the
+            // pickup (a driver may come): say so on the order, in the API's words, and to
+            // whoever clicked Void.
             foreach ($warnings as $warning) {
                 $order->add_order_note($warning);
             }
 
-            return ['success' => true, 'voided_count' => $voided_count, 'warnings' => $warnings];
+            return [
+                'success' => true,
+                'voided_count' => $voided_count,
+                'warnings' => $warnings,
+                'carrier_unconfirmed' => $carrier_unconfirmed,
+                'pickup_still_scheduled' => $pickup_still_scheduled,
+            ];
         } finally {
             $this->release_lock($order);
         }

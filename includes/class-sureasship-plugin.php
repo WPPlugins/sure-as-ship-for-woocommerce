@@ -299,6 +299,20 @@ final class SureAsShip_WooCommerce {
      * Setup and configuration notices, shown only to store managers and only on
      * the screens listed in NOTICE_SCREENS.
      */
+    /**
+     * What to do when the store and the account use different currencies. The merchant
+     * can fix either side: a Sure As Ship account's billing currency can be switched in
+     * its Company settings until its first shipment, so "contact us" is only the last step.
+     */
+    private static function currency_mismatch_text(string $store, string $account): string {
+        return sprintf(
+            /* translators: 1: store currency code, 2: Sure As Ship account billing currency code */
+            __('Sure As Ship rates are hidden at checkout: your store sells in %1$s but your Sure As Ship account is billed in %2$s. Set your store currency to %2$s, or switch your Sure As Ship billing currency to %1$s in Company settings. You can switch it yourself until your first shipment; after that, contact Sure As Ship.', 'sure-as-ship-for-woocommerce'),
+            $store,
+            $account
+        );
+    }
+
     public function admin_notices() {
         if (!current_user_can('manage_woocommerce')) {
             return;
@@ -341,21 +355,22 @@ final class SureAsShip_WooCommerce {
         $mismatch = get_option(SureAsShip_Shipping_Method::CURRENCY_MISMATCH_OPTION);
         if (is_array($mismatch) && !empty($mismatch['store']) && !empty($mismatch['account'])) {
             printf(
-                '<div class="notice notice-error"><p>%s</p></div>',
-                esc_html(sprintf(
-                    /* translators: 1: store currency code, 2: Sure As Ship account billing currency code */
-                    __('Sure As Ship rates are hidden at checkout: your store sells in %1$s but your Sure As Ship account is billed in %2$s. Change the store currency or contact Sure As Ship to change your billing currency.', 'sure-as-ship-for-woocommerce'),
-                    $mismatch['store'],
-                    $mismatch['account']
-                ))
+                '<div class="notice notice-error"><p>%s <a href="%s" target="_blank" rel="noopener noreferrer">%s</a></p></div>',
+                esc_html(self::currency_mismatch_text((string) $mismatch['store'], (string) $mismatch['account'])),
+                esc_url($this->api->dashboard_url('/user/company')),
+                esc_html__('Open Company settings in Sure As Ship', 'sure-as-ship-for-woocommerce')
             );
         }
 
         $blocked = get_option(SureAsShip_Shipping_Method::ACCOUNT_BLOCKED_OPTION);
         if (is_array($blocked) && !empty($blocked['code'])) {
+            // A suspended account shows the API's own words when it sent them: for a suspension over
+            // overdue invoices they say paying in full restores it, which a fixed line could not know.
             $reason = $blocked['code'] === 'BYOC_NOT_CONFIGURED'
                 ? __('your account is on the BYOC-only plan and has no carrier account set up.', 'sure-as-ship-for-woocommerce')
-                : __('your account is suspended. Please contact Sure As Ship support.', 'sure-as-ship-for-woocommerce');
+                : (!empty($blocked['message']) && is_string($blocked['message'])
+                    ? $blocked['message']
+                    : __('your account is suspended. Please contact Sure As Ship support.', 'sure-as-ship-for-woocommerce'));
             printf(
                 '<div class="notice notice-error"><p>%s</p></div>',
                 esc_html(sprintf(
@@ -1224,17 +1239,20 @@ final class SureAsShip_WooCommerce {
             wp_send_json_error(['message' => $result->get_error_message()]);
         }
 
-        // The carrier did not confirm: pass the API's warning on, never "voided successfully".
+        // The carrier did not confirm, or would not cancel the pickup: pass the API's warning
+        // on, never "voided successfully".
         if (!empty($result['warnings'])) {
             wp_send_json_success([
                 'message' => implode("\n", $result['warnings']),
-                'carrier_unconfirmed' => true,
+                'carrier_unconfirmed' => !empty($result['carrier_unconfirmed']),
+                'pickup_still_scheduled' => !empty($result['pickup_still_scheduled']),
             ]);
         }
 
         wp_send_json_success([
             'message' => __('Shipment voided successfully.', 'sure-as-ship-for-woocommerce'),
             'carrier_unconfirmed' => false,
+            'pickup_still_scheduled' => false,
         ]);
     }
 
@@ -1299,15 +1317,30 @@ final class SureAsShip_WooCommerce {
             ? sprintf(__('Connected to %1$s (%2$s key).', 'sure-as-ship-for-woocommerce'), $profile_data['company_name'], ($profile_data['environment'] ?? '') === 'test' ? __('test', 'sure-as-ship-for-woocommerce') : __('live', 'sure-as-ship-for-woocommerce'))
             : __('Connection successful!', 'sure-as-ship-for-woocommerce');
 
-        $response = ['message' => $message];
+        $response = ['message' => $message, 'warnings' => []];
 
         // Setup required (e.g. live key without a payment method)
         if (!empty($profile['setup_required']) && is_array($profile['setup_required'])) {
-            $response['warning'] = [
+            $response['warnings'][] = [
                 'message' => (string) ($profile['setup_required']['message'] ?? __('Setup is required before you can create live shipments.', 'sure-as-ship-for-woocommerce')),
-                'url' => esc_url_raw((string) ($profile['setup_required']['url'] ?? 'https://sureasship.com/user/billing/auto-pay')),
+                'url' => esc_url_raw((string) ($profile['setup_required']['url'] ?? $api->dashboard_url('/user/billing/auto-pay'))),
                 'link_text' => __('Fix this in Sure As Ship', 'sure-as-ship-for-woocommerce'),
             ];
+        }
+
+        // Say at connect time what checkout would otherwise only show as "no shipping
+        // options": rates in one currency are never shown in a store selling in another.
+        $account_currency = strtoupper((string) ($profile_data['billing_currency'] ?? ''));
+        $store_currency = strtoupper(get_woocommerce_currency());
+        if ($account_currency !== '' && $account_currency !== $store_currency) {
+            update_option(SureAsShip_Shipping_Method::CURRENCY_MISMATCH_OPTION, ['store' => $store_currency, 'account' => $account_currency], false);
+            $response['warnings'][] = [
+                'message' => self::currency_mismatch_text($store_currency, $account_currency),
+                'url' => esc_url_raw($api->dashboard_url('/user/company')),
+                'link_text' => __('Open Company settings in Sure As Ship', 'sure-as-ship-for-woocommerce'),
+            ];
+        } elseif ($account_currency !== '') {
+            delete_option(SureAsShip_Shipping_Method::CURRENCY_MISMATCH_OPTION);
         }
 
         wp_send_json_success($response);

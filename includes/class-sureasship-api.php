@@ -198,7 +198,8 @@ class SureAsShip_API {
                 'api_error',
                 /* translators: 1: HTTP status code, 2: error message from the Sure As Ship API */
                 sprintf(__('Sure As Ship API error (%1$d): %2$s', 'sure-as-ship-for-woocommerce'), $status_code, (string) $error_message),
-                ['status' => $status_code, 'response' => $decoded, 'code' => $error_code]
+                // 'message' is the API's own words, without our prefix, for text shown to the merchant as-is.
+                ['status' => $status_code, 'response' => $decoded, 'code' => $error_code, 'message' => (string) $error_message]
             );
         }
 
@@ -320,6 +321,19 @@ class SureAsShip_API {
                 return;
             }
         }
+    }
+
+    /**
+     * A page on the Sure As Ship website that serves this API (the dashboard), e.g.
+     * "/user/company". Follows the sureasship_api_url filter, so a test store links to
+     * the test site.
+     */
+    public function dashboard_url(string $path): string {
+        $parts = wp_parse_url($this->api_url);
+        $origin = empty($parts['host'])
+            ? 'https://sureasship.com'
+            : ($parts['scheme'] ?? 'https') . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        return $origin . '/' . ltrim($path, '/');
     }
 
     /**

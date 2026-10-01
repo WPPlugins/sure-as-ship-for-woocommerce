@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.10
+Stable tag: 2.0.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -108,6 +108,11 @@ Install this plugin and activate it. It switches the old copy off automatically,
 
 == Changelog ==
 
+= 2.0.11 =
+* Fix: When the carrier won't cancel a shipment's pickup, Void Shipment says the pickup is still scheduled (so the driver may still come) and notes it on the order, instead of reporting success
+* Tweak: Test Connection warns when your store currency differs from your Sure As Ship billing currency (checkout would otherwise show no Sure As Ship rates), and the warning and admin notice say how to fix it: set the store currency, or switch the billing currency in Company settings before your first shipment
+* Tweak: When Sure As Ship suspends your account, the admin notice gives the reason in Sure As Ship's own words (for overdue invoices, paying in full restores the account)
+
 = 2.0.10 =
 * New: The order screen shows where each parcel is (Delivered, In transit, Out for delivery and so on) as Sure As Ship reports it, instead of always saying Booked
 * New: Carrier scans (what happened, where and when) are listed under each shipment, and a Refresh tracking button checks with the carrier now
@@ -206,6 +211,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.11 =
+Void Shipment warns you when the carrier won't cancel the shipment's pickup. Test Connection warns about a store and billing currency mismatch, and a suspended-account notice says why.
 
 = 2.0.10 =
 The order screen shows where each parcel is (Delivered, In transit and so on), with its carrier scans and a Refresh tracking button. Void Shipment warns you when the carrier hasn't confirmed.

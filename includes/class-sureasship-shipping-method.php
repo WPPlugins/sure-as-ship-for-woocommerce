@@ -1247,7 +1247,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             // why. Held for a minute like an outage, so each keystroke does not ask again.
             $api_code = is_array($data) ? (string) ($data['code'] ?? '') : '';
             if ($status === 403 && in_array($api_code, self::ACCOUNT_BLOCKED_CODES, true)) {
-                update_option(self::ACCOUNT_BLOCKED_OPTION, ['code' => $api_code], false);
+                // The API's own words are kept for the notice: a suspension for overdue invoices says
+                // paying in full restores it (server RatingAccess::suspendedMessage, 2026-09-29).
+                // The raw message, not get_error_message(), which carries "Sure As Ship API error (403):".
+                $api_message = is_array($data) && is_string($data['message'] ?? null) ? $data['message'] : '';
+                update_option(self::ACCOUNT_BLOCKED_OPTION, ['code' => $api_code, 'message' => sanitize_text_field($api_message)], false);
                 set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
                 $this->add_fallback_rate();
                 return;

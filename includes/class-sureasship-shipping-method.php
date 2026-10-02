@@ -35,6 +35,13 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     public const ACCOUNT_BLOCKED_OPTION = 'sureasship_account_blocked';
 
     /**
+     * Option recording that a U.S. quote could not estimate duties because a product
+     * has no HS code (the API's duty_unavailable_reason 'hs_code_required'), for the
+     * admin notice: ['products' => [product_id => name], 'time' => int].
+     */
+    public const HS_CODE_REQUIRED_OPTION = 'sureasship_hs_code_required';
+
+    /**
      * API error codes that refuse the account, not the cart.
      */
     private const ACCOUNT_BLOCKED_CODES = ['ACCOUNT_SUSPENDED', 'BYOC_NOT_CONFIGURED'];
@@ -1270,6 +1277,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         if (get_option(self::ACCOUNT_BLOCKED_OPTION)) {
             delete_option(self::ACCOUNT_BLOCKED_OPTION);
         }
+        if ($dest_country === 'US' && strtoupper((string) ($from_address['country'] ?? 'CA')) !== 'US') {
+            $this->note_hs_code_required($rates, $package);
+        }
 
         // Cache for 15 minutes; "no carrier serves this" is a real answer too, cached
         // for 5 minutes.
@@ -1277,6 +1287,52 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
 
         // Add rates to WooCommerce
         $this->add_rates_from_api($rates);
+    }
+
+    /**
+     * Tell the merchant when U.S. duties could not be estimated because a product has
+     * no HS code, naming the cart's products that have none; forget it once a U.S.
+     * quote comes back with no duty left unestimated. An outage (unavailable, no
+     * reason) says nothing either way, so it leaves the notice as it is.
+     */
+    private function note_hs_code_required(array $rates, array $package): void {
+        $required = false;
+        $unavailable = false;
+        foreach ($rates as $rate) {
+            $required = $required || ($rate['duty_unavailable_reason'] ?? '') === 'hs_code_required';
+            $unavailable = $unavailable || ($rate['duty_status'] ?? '') === 'unavailable';
+        }
+
+        if (!$required) {
+            if (!$unavailable && get_option(self::HS_CODE_REQUIRED_OPTION)) {
+                delete_option(self::HS_CODE_REQUIRED_OPTION);
+            }
+            return;
+        }
+
+        // The same lookup as the customs line (SureAsShip_API::build_commodity): the
+        // product's own HS code, then its parent's, then the default in these settings.
+        $products = [];
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        if (trim((string) (is_array($settings) ? ($settings['customs_default_hs_code'] ?? '') : '')) === '') {
+            foreach ($package['contents'] ?? [] as $item) {
+                $product = $item['data'] ?? null;
+                if (!$product instanceof WC_Product || !$product->needs_shipping()) {
+                    continue;
+                }
+                $parent = $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : null;
+                if (trim((string) $product->get_meta('_sureasship_hs_code')) !== ''
+                    || ($parent && trim((string) $parent->get_meta('_sureasship_hs_code')) !== '')
+                ) {
+                    continue;
+                }
+                // The HS code field is on the parent product's Shipping tab.
+                $editable = $parent ?: $product;
+                $products[$editable->get_id()] = $editable->get_name();
+            }
+        }
+        update_option(self::HS_CODE_REQUIRED_OPTION, ['products' => array_slice($products, 0, 10, true), 'time' => time()], false);
+        $this->log_warning('rates.hs_code_required', 'U.S. duties could not be estimated: a product has no HS code. Products: ' . implode(', ', $products));
     }
 
     /**

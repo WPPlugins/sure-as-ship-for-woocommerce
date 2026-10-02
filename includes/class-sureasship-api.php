@@ -564,6 +564,9 @@ class SureAsShip_API {
                 // Prepaid US duties already inside the prices above ('included'), or none.
                 'duty' => ((int) ($rate['duty_cents'] ?? 0)) / 100,
                 'duty_status' => (string) ($rate['duty_status'] ?? ''),
+                // Why an 'unavailable' duty could not be estimated, when the merchant can fix
+                // it: 'hs_code_required' (a product with no HS code). '' otherwise, or from older APIs.
+                'duty_unavailable_reason' => is_string($rate['duty_unavailable_reason'] ?? null) ? $rate['duty_unavailable_reason'] : '',
                 // Billing currency of the account. Older API versions omit it; the
                 // shipping method treats a missing currency as "unknown", not CAD.
                 'currency' => isset($rate['currency']) ? strtoupper((string) $rate['currency']) : '',

@@ -380,6 +380,23 @@ final class SureAsShip_WooCommerce {
                 ))
             );
         }
+
+        $hs_required = get_option(SureAsShip_Shipping_Method::HS_CODE_REQUIRED_OPTION);
+        if (is_array($hs_required)) {
+            $links = [];
+            foreach ((array) ($hs_required['products'] ?? []) as $product_id => $name) {
+                $links[] = sprintf('<a href="%s">%s</a>', esc_url(admin_url('post.php?post=' . (int) $product_id . '&action=edit')), esc_html((string) $name));
+            }
+            printf(
+                '<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p>%s</div>',
+                esc_html__('Sure As Ship could not estimate U.S. duties at checkout because a product has no HS tariff code, so U.S. orders are quoted without duties and cannot be booked until it has one. Add a Harmonized Code (HS) on each product\'s Shipping tab, or set a Default Harmonized Code (HS) in Sure As Ship settings.', 'sure-as-ship-for-woocommerce'),
+                esc_url($settings_url),
+                esc_html__('Open Sure As Ship settings', 'sure-as-ship-for-woocommerce'),
+                $links
+                    ? '<p>' . esc_html__('Products with no HS code:', 'sure-as-ship-for-woocommerce') . ' ' . wp_kses_post(implode(', ', $links)) . '</p>'
+                    : ''
+            );
+        }
     }
 
     /**

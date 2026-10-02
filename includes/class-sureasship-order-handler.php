@@ -700,7 +700,12 @@ class SureAsShip_Order_Handler {
             $text .= '.';
         }
 
-        if ($field === self::EXPORT_DECLARATION_FIELD) {
+        if ($code === 'HS_CODE_REQUIRED') {
+            // The API's "default HS code in your Sure As Ship settings" could mean the website's
+            // Company settings; in WooCommerce, the plugin's default is the one sent on every line.
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s In WooCommerce, the HS code is "Harmonized Code (HS)" on each product\'s Shipping tab, and the default is "Default Harmonized Code (HS)" in WooCommerce > Settings > Shipping > Sure As Ship.', 'sure-as-ship-for-woocommerce');
+        } elseif ($field === self::EXPORT_DECLARATION_FIELD) {
             /* translators: %s: the reason Sure As Ship gave */
             $format = __('Sure As Ship could not book this shipment. %s Enter the number in "Export declaration number" on this order and book again.', 'sure-as-ship-for-woocommerce');
         } elseif (strpos($field, 'commodities') === 0) {

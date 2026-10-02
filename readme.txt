@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.11
+Stable tag: 2.0.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,10 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.12 =
+* Tweak: When U.S. duties can't be estimated at checkout because a product has no HS tariff code, an admin notice says so, links each product to fix, and points to the default HS code setting. It clears once a U.S. quote estimates the duties
+* Tweak: When Sure As Ship refuses to book a U.S. shipment for a missing HS code, the error names the items in Sure As Ship's own words and says where to add the HS code in WooCommerce
 
 = 2.0.11 =
 * Fix: When the carrier won't cancel a shipment's pickup, Void Shipment says the pickup is still scheduled (so the driver may still come) and notes it on the order, instead of reporting success
@@ -211,6 +215,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.12 =
+Tells you when a product needs an HS tariff code for U.S. duties to be estimated and booked, and which products.
 
 = 2.0.11 =
 Void Shipment warns you when the carrier won't cancel the shipment's pickup. Test Connection warns about a store and billing currency mismatch, and a suspended-account notice says why.

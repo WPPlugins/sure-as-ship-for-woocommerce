@@ -643,7 +643,8 @@ class SureAsShip_API {
      * the same goods the shipment later declares.
      *
      * HS code and country of manufacture come from the product (or its parent, for
-     * variations), then the plugin defaults.
+     * variations), then the plugin defaults. Every line also carries the product's sku and
+     * product_url, plus whichever U.S. customs answers it has (us_customs_answers).
      *
      * @param WC_Product $product
      * @param float $unit_value Price paid per unit; <= 0 falls back to the product price.
@@ -683,6 +684,15 @@ class SureAsShip_API {
             $weight_lb = 0.5;
         }
 
+        // The SKU (a variation without one gets its parent's), else woo-<id> or
+        // woo-v<variation id>, prefixed so it cannot match a real numeric SKU. The API
+        // keeps each product's U.S. customs answers by it, as Shopify's shopify-v<id>.
+        $sku = trim((string) $product->get_sku());
+        if ($sku === '') {
+            $sku = ($product->is_type('variation') ? 'woo-v' : 'woo-') . $product->get_id();
+        }
+        $url = (string) $product->get_permalink();
+
         return [
             'description' => $product->get_name() ?: ($default_description ?: 'Merchandise'),
             'harmonized_code' => $hs !== '' ? $hs : ($default_hs_code !== '' ? $default_hs_code : null),
@@ -690,7 +700,36 @@ class SureAsShip_API {
             'quantity' => $quantity,
             'unit_value_cents' => (int) round($unit_value * 100),
             'weight_lb' => round($weight_lb, 3),
-        ];
+            'sku' => mb_substr($sku, 0, 128),
+        ] + (preg_match('#^https?://#i', $url) ? ['product_url' => $url] : [])
+          + $this->us_customs_answers($product, $parent);
+    }
+
+    /**
+     * The product's U.S. customs answers (metals, regulated, cusma_qualifies), from the
+     * product or else its parent. A question with no meta is not answered and its key is
+     * left out, so the API keeps what it already has; "none" goes as an empty list.
+     *
+     * @param WC_Product $product
+     * @param WC_Product|null|false $parent
+     */
+    private function us_customs_answers($product, $parent): array {
+        $answers = [];
+        foreach (['metals' => '_sureasship_metals', 'regulated' => '_sureasship_regulated', 'cusma_qualifies' => '_sureasship_cusma'] as $key => $meta) {
+            $source = $product->meta_exists($meta) ? $product : ($parent && $parent->meta_exists($meta) ? $parent : null);
+            if (!$source) {
+                continue;
+            }
+            $value = $source->get_meta($meta);
+            if ($key === 'cusma_qualifies') {
+                if ($value === 'yes' || $value === 'no') {
+                    $answers[$key] = $value === 'yes';
+                }
+            } elseif (is_array($value)) {
+                $answers[$key] = array_values($value);
+            }
+        }
+        return $answers;
     }
 
     /**

@@ -40,6 +40,16 @@
 
     // Tell the merchant why the booking failed; when the API named the export
     // declaration number, mark that field and put focus on it.
+    // A booking that went through can still carry Sure As Ship's warnings (US customs
+    // may hold a regulated product): say them before the page reloads, after which they
+    // stay in the Sure As Ship box.
+    function showBookingWarnings(response) {
+        var warnings = (response && response.data && response.data.warnings) || [];
+        if (warnings.length) {
+            window.alert(warnings.join('\n\n'));
+        }
+    }
+
     function showBookingError(response) {
         window.alert(errorMessage(response));
         var $field = $('#sureasship_export_declaration_number');
@@ -197,6 +207,7 @@
                 SureAsShip.post('sureasship_book_shipment', withExportDeclaration({ order_id: orderId, origin_id: originId }))
                     .done(function (response) {
                         if (response.success) {
+                            showBookingWarnings(response);
                             window.location.reload();
                             return;
                         }
@@ -388,6 +399,7 @@
             }))
                 .done(function (response) {
                     if (response.success) {
+                        showBookingWarnings(response);
                         window.location.reload();
                         return;
                     }

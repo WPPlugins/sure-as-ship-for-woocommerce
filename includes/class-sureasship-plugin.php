@@ -108,10 +108,10 @@ final class SureAsShip_WooCommerce {
         add_action('woocommerce_order_status_completed', [$this, 'maybe_queue_auto_book'], 10, 1);
         add_action(self::AUTO_BOOK_HOOK, [$this, 'run_auto_book'], 10, 1);
 
-        // Per-product customs fields (HS code, country of manufacture). Fields
-        // appear under the Shipping tab of the product edit screen. Both are
-        // optional — when blank, the order handler falls back to
-        // shipping-method-level defaults.
+        // Per-product customs fields (HS code, country of manufacture, and the
+        // U.S. customs answers). Fields appear under the Shipping tab of the
+        // product edit screen. All are optional — a blank HS code or country
+        // falls back to shipping-method-level defaults.
         add_action('woocommerce_product_options_shipping', [$this, 'render_product_customs_fields']);
         add_action('woocommerce_admin_process_product_object', [$this, 'save_product_customs_fields']);
 
@@ -182,6 +182,19 @@ final class SureAsShip_WooCommerce {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen detection.
         $section = isset($_GET['section']) ? sanitize_key(wp_unslash($_GET['section'])) : '';
         $is_settings = ($hook === 'woocommerce_page_wc-settings');
+
+        // The product editor needs only the regulated-goods notice script.
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        if ($screen && $screen->base === 'post' && $screen->post_type === 'product') {
+            wp_enqueue_script(
+                'sureasship-product',
+                SUREASSHIP_PLUGIN_URL . 'assets/js/product.js',
+                [],
+                SUREASSHIP_VERSION,
+                true
+            );
+            return;
+        }
 
         if (!$is_settings && !$this->is_order_screen()) {
             return;
@@ -606,6 +619,145 @@ final class SureAsShip_WooCommerce {
         ]);
 
         echo '</div>';
+
+        $this->render_product_us_customs_fields();
+    }
+
+    /**
+     * Agency-reviewed categories U.S. customs screens a postal parcel for, keyed by the
+     * code the API takes in `regulated`.
+     *
+     * @return array<string,string>
+     */
+    private function us_regulated_labels(): array {
+        return [
+            'food'        => __('Food or drink', 'sure-as-ship-for-woocommerce'),
+            'cosmetics'   => __('Cosmetics or skin care', 'sure-as-ship-for-woocommerce'),
+            'supplements' => __('Supplements', 'sure-as-ship-for-woocommerce'),
+            'medicine'    => __('Medicine', 'sure-as-ship-for-woocommerce'),
+            'pet'         => __('Pet products', 'sure-as-ship-for-woocommerce'),
+            'children'    => __('A children\'s product (12 and under)', 'sure-as-ship-for-woocommerce'),
+            'wood_plant'  => __('Wood or plant products (including wooden frames)', 'sure-as-ship-for-woocommerce'),
+            'animal'      => __('Animal materials (leather, feathers, shells)', 'sure-as-ship-for-woocommerce'),
+        ];
+    }
+
+    /**
+     * The regulated-goods notice as the product editor shows it. assets/js/product.js
+     * builds the same markup when a category is ticked.
+     */
+    private static function regulated_notice_html(string $notice): string {
+        return '<p class="notice notice-warning inline sureasship-regulated-warning">' . esc_html($notice) . '</p>';
+    }
+
+    /**
+     * Product details U.S. customs asks of a parcel from 2026-10-22: steel and aluminum
+     * with their origins (Section 232), the agency screen, and the CUSMA claim. Sent on
+     * each customs line by SureAsShip_API::build_commodity. A question left unanswered
+     * has no meta, so the line leaves its key out; "none" is stored as an empty list.
+     */
+    private function render_product_us_customs_fields(): void {
+        global $product_object;
+        $product = $product_object instanceof WC_Product ? $product_object : wc_get_product((int) get_the_ID());
+        if (!$product instanceof WC_Product) {
+            return;
+        }
+
+        $metals = $product->get_meta('_sureasship_metals');
+        $metals_none = $product->meta_exists('_sureasship_metals') && $metals === [];
+        $metal = [];
+        foreach (is_array($metals) ? $metals : [] as $entry) {
+            if (is_array($entry) && isset($entry['material']) && !isset($metal[$entry['material']])) {
+                $metal[$entry['material']] = $entry;
+            }
+        }
+        $regulated = $product->get_meta('_sureasship_regulated');
+        $regulated_none = $product->meta_exists('_sureasship_regulated') && $regulated === [];
+        $regulated = is_array($regulated) ? $regulated : [];
+
+        echo '<div class="options_group">';
+        echo '<p class="form-field sureasship-product-customs-heading"><strong>' .
+             esc_html__('Sure As Ship — U.S. Customs', 'sure-as-ship-for-woocommerce') .
+             '</strong><br>' .
+             esc_html__('U.S. customs asks these of every parcel to the U.S. Answer what you know; a question left blank is not sent.', 'sure-as-ship-for-woocommerce') .
+             '</p>';
+
+        // Section 232: an aluminum or steel entry exists when any of its fields is filled.
+        // No placeholder: a grey "CA" in an empty origin field reads as an answer, and a
+        // missing origin is charged the highest rate.
+        $country_input = static function (string $id, string $label, string $description, string $value): void {
+            woocommerce_wp_text_input([
+                'id'                => $id,
+                'label'             => $label,
+                'value'             => $value,
+                'desc_tip'          => true,
+                'custom_attributes' => ['maxlength' => '2'],
+                'description'       => $description,
+            ]);
+        };
+        $percent_input = static function (string $id, string $label, string $value): void {
+            woocommerce_wp_text_input([
+                'id'                => $id,
+                'label'             => $label,
+                'value'             => $value,
+                'type'              => 'number',
+                'desc_tip'          => true,
+                'custom_attributes' => ['min' => '0.01', 'max' => '100', 'step' => '0.01'],
+                'description'       => __('Your best estimate of how much of the product, by value, is this metal. Required: U.S. customs cannot use the answer without it.', 'sure-as-ship-for-woocommerce'),
+            ]);
+        };
+
+        $al = $metal['aluminum'] ?? [];
+        $percent_input('_sureasship_aluminum_percent', __('Aluminum: percent of product', 'sure-as-ship-for-woocommerce'), isset($al['percent']) ? (string) $al['percent'] : '');
+        $country_input('_sureasship_aluminum_smelt_country', __('Aluminum: country of smelt (ISO 2-letter)', 'sure-as-ship-for-woocommerce'), __('Where the aluminum was smelted. Without it, the U.S. charges the highest Section 232 rate.', 'sure-as-ship-for-woocommerce'), (string) ($al['smelt_country'] ?? ''));
+        $country_input('_sureasship_aluminum_smelt_country_secondary', __('Aluminum: second country of smelt (optional)', 'sure-as-ship-for-woocommerce'), __('Only if the aluminum was smelted in two countries.', 'sure-as-ship-for-woocommerce'), (string) ($al['smelt_country_secondary'] ?? ''));
+        $country_input('_sureasship_aluminum_cast_country', __('Aluminum: country of cast (ISO 2-letter)', 'sure-as-ship-for-woocommerce'), __('Where the aluminum was cast. Without it, the U.S. charges the highest Section 232 rate.', 'sure-as-ship-for-woocommerce'), (string) ($al['cast_country'] ?? ''));
+
+        $st = $metal['steel'] ?? [];
+        $percent_input('_sureasship_steel_percent', __('Steel: percent of product', 'sure-as-ship-for-woocommerce'), isset($st['percent']) ? (string) $st['percent'] : '');
+        $country_input('_sureasship_steel_melt_pour_country', __('Steel: country of melt and pour (ISO 2-letter)', 'sure-as-ship-for-woocommerce'), __('Where the steel was melted and poured. Without it, the U.S. charges the highest Section 232 rate.', 'sure-as-ship-for-woocommerce'), (string) ($st['melt_pour_country'] ?? ''));
+
+        woocommerce_wp_checkbox([
+            'id'          => '_sureasship_metals_none',
+            'label'       => __('No steel or aluminum', 'sure-as-ship-for-woocommerce'),
+            'value'       => $metals_none ? 'yes' : 'no',
+            'description' => __('Tick if the product contains neither metal.', 'sure-as-ship-for-woocommerce'),
+        ]);
+
+        // The agency screen: one grouped question, with "none of these" as its own answer.
+        // While a category is ticked, the notice says customs may hold the parcel; it never
+        // blocks booking. assets/js/product.js keeps it in step with the boxes.
+        $regulated_notice = __('US customs may ask for more information about this product, and the parcel can be held until it is given.', 'sure-as-ship-for-woocommerce');
+        echo '<fieldset class="form-field _sureasship_regulated_field" aria-describedby="sureasship-regulated-notice"><legend>' .
+             esc_html__('Is this product any of these?', 'sure-as-ship-for-woocommerce') .
+             '</legend><ul class="wc-radios">';
+        foreach ($this->us_regulated_labels() as $code => $label) {
+            echo '<li><label><input type="checkbox" name="_sureasship_regulated[]" value="' . esc_attr($code) . '"' .
+                 checked(in_array($code, $regulated, true), true, false) . '> ' . esc_html($label) . '</label></li>';
+        }
+        echo '<li><label><input type="checkbox" name="_sureasship_regulated[]" value="none"' .
+             checked($regulated_none, true, false) . '> ' . esc_html__('None of these', 'sure-as-ship-for-woocommerce') . '</label></li>';
+        echo '</ul><div id="sureasship-regulated-notice" role="status" style="clear:both" data-notice="' . esc_attr($regulated_notice) . '">';
+        if ($regulated !== []) {
+            echo self::regulated_notice_html($regulated_notice); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in regulated_notice_html().
+        }
+        echo '</div></fieldset>';
+
+        $cusma = (string) $product->get_meta('_sureasship_cusma');
+        woocommerce_wp_select([
+            'id'          => '_sureasship_cusma',
+            'label'       => __('Made in Canada and qualifies under CUSMA', 'sure-as-ship-for-woocommerce'),
+            'value'       => in_array($cusma, ['yes', 'no'], true) ? $cusma : '',
+            'options'     => [
+                ''    => __('Not answered', 'sure-as-ship-for-woocommerce'),
+                'yes' => __('Yes', 'sure-as-ship-for-woocommerce'),
+                'no'  => __('No', 'sure-as-ship-for-woocommerce'),
+            ],
+            'desc_tip'    => true,
+            'description' => __('A CUSMA (USMCA) claim can lower U.S. duty.', 'sure-as-ship-for-woocommerce'),
+        ]);
+
+        echo '</div>';
     }
 
     /**
@@ -635,6 +787,104 @@ final class SureAsShip_WooCommerce {
 
         $product->update_meta_data('_sureasship_hs_code', $hs);
         $product->update_meta_data('_sureasship_country_of_manufacture', $com);
+
+        $this->save_product_us_customs_fields($product);
+    }
+
+    /**
+     * Persist the U.S. customs answers (see render_product_us_customs_fields). Nothing
+     * filled or ticked removes the meta ("not answered"); "none" stores an empty list.
+     * A filled field outweighs a contradicting "none".
+     *
+     * @param WC_Product $product
+     */
+    private function save_product_us_customs_fields(WC_Product $product): void {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- WooCommerce verified the product save.
+        $text = static function (string $key): string {
+            return isset($_POST[$key]) ? trim(sanitize_text_field(wp_unslash($_POST[$key]))) : '';
+        };
+        $regulated_raw = isset($_POST['_sureasship_regulated']) && is_array($_POST['_sureasship_regulated'])
+            ? array_map('sanitize_key', wp_unslash($_POST['_sureasship_regulated']))
+            : [];
+        $metals_none = !empty($_POST['_sureasship_metals_none']);
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        $country = static function (string $raw): ?string {
+            $cc = strtoupper($raw);
+            return preg_match('/^[A-Z]{2}$/', $cc) ? $cc : null;
+        };
+        $percent = static function (string $raw): ?float {
+            if (!is_numeric($raw)) {
+                return null;
+            }
+            $p = round((float) $raw, 2);
+            return ($p > 0 && $p <= 100) ? $p : null;
+        };
+
+        $shapes = [
+            'aluminum' => ['smelt_country', 'smelt_country_secondary', 'cast_country'],
+            'steel'    => ['melt_pour_country'],
+        ];
+        $metals = [];
+        $gaps = [];
+        foreach ($shapes as $material => $country_fields) {
+            $raw_percent = $text("_sureasship_{$material}_percent");
+            $filled = $raw_percent !== '';
+            $entry = ['material' => $material];
+            if ($percent($raw_percent) !== null) {
+                $entry['percent'] = $percent($raw_percent);
+            }
+            foreach ($country_fields as $field) {
+                $raw = $text("_sureasship_{$material}_{$field}");
+                $filled = $filled || $raw !== '';
+                if ($country($raw) !== null) {
+                    $entry[$field] = $country($raw);
+                }
+            }
+            if (!$filled) {
+                continue;
+            }
+            $metals[] = $entry;
+            $name = $material === 'steel' ? __('Steel', 'sure-as-ship-for-woocommerce') : __('Aluminum', 'sure-as-ship-for-woocommerce');
+            if (!isset($entry['percent'])) {
+                $gaps[] = $name . ': ' . __('percent of product (between 0.01 and 100)', 'sure-as-ship-for-woocommerce');
+            }
+            foreach (['smelt_country' => __('country of smelt', 'sure-as-ship-for-woocommerce'), 'cast_country' => __('country of cast', 'sure-as-ship-for-woocommerce'), 'melt_pour_country' => __('country of melt and pour', 'sure-as-ship-for-woocommerce')] as $field => $words) {
+                if (in_array($field, $country_fields, true) && !isset($entry[$field])) {
+                    $gaps[] = $name . ': ' . $words;
+                }
+            }
+        }
+        if ($metals !== []) {
+            $product->update_meta_data('_sureasship_metals', $metals);
+        } elseif ($metals_none) {
+            $product->update_meta_data('_sureasship_metals', []);
+        } else {
+            $product->delete_meta_data('_sureasship_metals');
+        }
+        if ($gaps !== [] && class_exists('WC_Admin_Meta_Boxes')) {
+            WC_Admin_Meta_Boxes::add_error(sprintf(
+                /* translators: %s: the missing answers, e.g. "Aluminum: country of cast" */
+                __('Sure As Ship: U.S. customs needs more about this product\'s metal: %s. An entry without a percent cannot be used, and a missing country means the highest Section 232 rate.', 'sure-as-ship-for-woocommerce'),
+                implode('; ', $gaps)
+            ));
+        }
+
+        $regulated = array_values(array_intersect(array_keys($this->us_regulated_labels()), $regulated_raw));
+        if ($regulated !== []) {
+            $product->update_meta_data('_sureasship_regulated', $regulated);
+        } elseif (in_array('none', $regulated_raw, true)) {
+            $product->update_meta_data('_sureasship_regulated', []);
+        } else {
+            $product->delete_meta_data('_sureasship_regulated');
+        }
+
+        $cusma = $text('_sureasship_cusma');
+        if (in_array($cusma, ['yes', 'no'], true)) {
+            $product->update_meta_data('_sureasship_cusma', $cusma);
+        } else {
+            $product->delete_meta_data('_sureasship_cusma');
+        }
     }
 
     /**
@@ -795,6 +1045,10 @@ final class SureAsShip_WooCommerce {
                     <?php if (is_array($pickup_window) && !empty($pickup_window['date'])): ?>
                         <p><strong><?php esc_html_e('Carrier pickup:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html(SureAsShip_Order_Handler::describe_pickup_window($pickup_window)); ?></p>
                     <?php endif; ?>
+                    <?php $booking_warnings = $order->get_meta(SureAsShip_Order_Handler::BOOKING_WARNINGS_META); ?>
+                    <?php foreach (is_array($booking_warnings) ? $booking_warnings : [] as $booking_warning): ?>
+                        <p class="sureasship-booking-warning"><?php echo esc_html((string) $booking_warning); ?></p>
+                    <?php endforeach; ?>
                     <?php if ($charged_cents !== '' && $charged_cents !== null): ?>
                         <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money((int) $charged_cents, $account_currency)); ?></p>
                     <?php endif; ?>
@@ -1229,6 +1483,7 @@ final class SureAsShip_WooCommerce {
         wp_send_json_success([
             'message' => __('Shipment booked successfully!', 'sure-as-ship-for-woocommerce'),
             'tracking_number' => $result['tracking_number'],
+            'warnings' => $result['warnings'] ?? [],
         ]);
     }
 
@@ -1409,6 +1664,7 @@ final class SureAsShip_WooCommerce {
         wp_send_json_success([
             'message' => __('Shipment booked successfully!', 'sure-as-ship-for-woocommerce'),
             'tracking_number' => $result['tracking_number'],
+            'warnings' => $result['warnings'] ?? [],
         ]);
     }
 

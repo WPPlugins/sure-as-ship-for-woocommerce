@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.12
+Stable tag: 2.0.13
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,13 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.13 =
+* New: U.S. customs details on each product's Shipping tab, for parcels to the U.S. from October 22, 2026: the product's steel and aluminum (percent of the product and the countries it was melted, smelted or cast in, for Section 232 duties), whether it is food, cosmetics, supplements, medicine, pet products, a children's product, wood or plant products, or animal materials, and whether it is made in Canada and qualifies under CUSMA. Sure As Ship sends them with each U.S. quote and shipment and keeps them per product. A question you leave blank is not sent
+* New: While a product is marked as any of those regulated kinds, the product editor says US customs may ask for more information and can hold the parcel until it is given. Booking is never blocked
+* New: Warnings Sure As Ship gives with a booking, such as that one with the products it concerns, are shown when you book, stay on the order screen and are added as order notes. They clear when the shipment is voided
+* Tweak: Each customs line also carries the product's SKU and page link
+* Fix: Changing a product's HS code, country of manufacture or U.S. customs details now changes the U.S. duty quoted at checkout right away, instead of up to 15 minutes later
 
 = 2.0.12 =
 * Tweak: When U.S. duties can't be estimated at checkout because a product has no HS tariff code, an admin notice says so, links each product to fix, and points to the default HS code setting. It clears once a U.S. quote estimates the duties
@@ -215,6 +222,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.13 =
+Adds the U.S. customs details U.S. agencies ask of parcels from October 22, 2026 (steel and aluminum origin, regulated goods, CUSMA), and says when US customs may hold a regulated product.
 
 = 2.0.12 =
 Tells you when a product needs an HS tariff code for U.S. duties to be estimated and booked, and which products.

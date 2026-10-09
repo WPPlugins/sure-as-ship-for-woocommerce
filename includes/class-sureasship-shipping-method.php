@@ -1567,10 +1567,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      *
      * Varies on everything that changes the quote: the account (key fingerprint),
      * origin, destination (including company, which drives residential pricing),
-     * every product's weight, dimensions and line value, the store currency, and the
-     * rating settings. Value and currency matter for a cross-border cart: they are
-     * the customs values the prepaid duty is quoted on, so a coupon or price change
-     * must not serve the old duty. Hashed so it
+     * every product's weight, dimensions and line value, a cross-border cart's customs
+     * lines, the store currency, and the rating settings. Value, currency and the
+     * customs lines matter for a cross-border cart: the prepaid duty is quoted on them,
+     * so a coupon, price or product change must not serve the old duty. Hashed so it
      * always fits the transient name limit. The shipping cache version is included
      * so WooCommerce's own "clear shipping cache" also clears these.
      */
@@ -1617,6 +1617,15 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 // Customs value sent for cross-border quotes (build_cart_commodities).
                 $item['line_subtotal'] ?? '',
             ]);
+        }
+
+        // Cross-border: the customs lines themselves (HS code, origin, metals and the
+        // other U.S. answers), so a product the merchant has just corrected is quoted
+        // its new duty at once rather than when the cached one expires.
+        $origin = $this->get_origin_address();
+        $from_country = strtoupper((string) ($origin['country'] ?? 'CA'));
+        if ($from_country !== strtoupper((string) ($dest['country'] ?? $from_country))) {
+            $parts[] = wp_json_encode($this->api->build_cart_commodities($package['contents'] ?? [], $from_country));
         }
 
         return 'sureasship_rates_' . md5(implode('|', $parts));

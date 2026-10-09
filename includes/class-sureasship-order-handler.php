@@ -40,6 +40,11 @@ class SureAsShip_Order_Handler {
     public const PICKUP_WINDOW_META = '_sureasship_pickup_window';
 
     /**
+     * The booking's warnings (booking_warnings()), as shown on the order screen.
+     */
+    public const BOOKING_WARNINGS_META = '_sureasship_booking_warnings';
+
+    /**
      * Destinations that never need a Canadian export declaration (goods for the US,
      * and Puerto Rico / US Virgin Islands the same way). Only decides whether the
      * order screen offers the field; the API decides whether a booking needs it.
@@ -900,6 +905,14 @@ class SureAsShip_Order_Handler {
             $order->update_meta_data('_sureasship_charged_cents', (string) (int) $response['price_cents']);
             $order->update_meta_data('_sureasship_charged_currency', $charged_currency);
         }
+        // What Sure As Ship says about this booking (e.g. US_REGULATED_GOODS), shown on
+        // the order screen until the shipment is voided. Never a reason to refuse.
+        $warnings = self::booking_warnings($response, $shipment_data['commodities'] ?? []);
+        if ($warnings !== []) {
+            $order->update_meta_data(self::BOOKING_WARNINGS_META, $warnings);
+        } else {
+            $order->delete_meta_data(self::BOOKING_WARNINGS_META);
+        }
         $order->delete_meta_data('_sureasship_label_url');
         $order->delete_meta_data('_sureasship_customs_docs');
         $order->save();
@@ -985,12 +998,48 @@ class SureAsShip_Order_Handler {
             );
         }
 
+        foreach ($warnings as $warning) {
+            $order->add_order_note($warning);
+        }
+
         return [
             'shipments'        => $shipments,
             'package_count'    => $package_count,
             'shipment_id'      => $shipment_id,
             'tracking_number'  => $tracking_number,
+            'warnings'         => $warnings,
         ];
+    }
+
+    /**
+     * The booking's warnings[], one line per distinct message, followed by the products
+     * it is about (from commodity_index). The message is shown as Sure As Ship wrote it,
+     * whatever its code. A missing or malformed list means no warnings (APIs before
+     * 2026-10-09 send none).
+     *
+     * @param array $response    The create response
+     * @param array $commodities The commodities[] that were sent
+     * @return list<string>
+     */
+    public static function booking_warnings(array $response, array $commodities): array {
+        $products = [];
+        foreach (is_array($response['warnings'] ?? null) ? $response['warnings'] : [] as $warning) {
+            $message = is_array($warning) ? trim((string) ($warning['message'] ?? '')) : '';
+            if ($message === '') {
+                continue;
+            }
+            $products[$message] = $products[$message] ?? [];
+            $index = $warning['commodity_index'] ?? null;
+            $name = is_int($index) ? (string) ($commodities[$index]['description'] ?? '') : '';
+            if ($name !== '' && !in_array($name, $products[$message], true)) {
+                $products[$message][] = $name;
+            }
+        }
+        $lines = [];
+        foreach ($products as $message => $names) {
+            $lines[] = $names !== [] ? $message . ' (' . implode(', ', $names) . ')' : $message;
+        }
+        return $lines;
     }
 
     /**
@@ -1094,7 +1143,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {

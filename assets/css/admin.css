@@ -157,7 +157,8 @@
     color: #721c24;
 }
 
-.sureasship-connection-warning {
+.sureasship-connection-warning,
+.sureasship-booking-warning {
     display: block;
     margin-top: 10px;
     padding: 10px 12px;

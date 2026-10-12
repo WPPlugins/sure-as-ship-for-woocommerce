@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.13
+Stable tag: 2.0.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -107,6 +107,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.14 =
+* New: When your Sure As Ship account credit (from a voided shipment or a refund) pays for some or all of a shipment, the order screen shows the credit applied and the amount paid by card under the shipment cost, and an order note says the same
 
 = 2.0.13 =
 * New: U.S. customs details on each product's Shipping tab, for parcels to the U.S. from October 22, 2026: the product's steel and aluminum (percent of the product and the countries it was melted, smelted or cast in, for Section 232 duties), whether it is food, cosmetics, supplements, medicine, pet products, a children's product, wood or plant products, or animal materials, and whether it is made in Canada and qualifies under CUSMA. Sure As Ship sends them with each U.S. quote and shipment and keeps them per product. A question you leave blank is not sent
@@ -222,6 +225,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.14 =
+Shows on the order screen when your Sure As Ship account credit paid for a shipment, and how much went on your card.
 
 = 2.0.13 =
 Adds the U.S. customs details U.S. agencies ask of parcels from October 22, 2026 (steel and aluminum origin, regulated goods, CUSMA), and says when US customs may hold a regulated product.

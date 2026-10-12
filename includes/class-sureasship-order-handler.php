@@ -45,6 +45,13 @@ class SureAsShip_Order_Handler {
     public const BOOKING_WARNINGS_META = '_sureasship_booking_warnings';
 
     /**
+     * How the booking's charge was paid when account credit paid some or all of it:
+     * ['credit_cents' => int, 'card_cents' => int], in the charged currency. Absent
+     * when no credit was spent.
+     */
+    public const CREDIT_PAYMENT_META = '_sureasship_credit_payment';
+
+    /**
      * Destinations that never need a Canadian export declaration (goods for the US,
      * and Puerto Rico / US Virgin Islands the same way). Only decides whether the
      * order screen offers the field; the API decides whether a booking needs it.
@@ -905,6 +912,12 @@ class SureAsShip_Order_Handler {
             $order->update_meta_data('_sureasship_charged_cents', (string) (int) $response['price_cents']);
             $order->update_meta_data('_sureasship_charged_currency', $charged_currency);
         }
+        $credit_payment = self::credit_payment_from_response($response);
+        if ($credit_payment !== null) {
+            $order->update_meta_data(self::CREDIT_PAYMENT_META, $credit_payment);
+        } else {
+            $order->delete_meta_data(self::CREDIT_PAYMENT_META);
+        }
         // What Sure As Ship says about this booking (e.g. US_REGULATED_GOODS), shown on
         // the order screen until the shipment is voided. Never a reason to refuse.
         $warnings = self::booking_warnings($response, $shipment_data['commodities'] ?? []);
@@ -937,6 +950,10 @@ class SureAsShip_Order_Handler {
                 $tracking_number !== '' ? $tracking_number : '-'
             )
         );
+
+        if ($credit_payment !== null) {
+            $order->add_order_note(self::describe_credit_payment($credit_payment, isset($response['price_cents']) ? (int) $response['price_cents'] : null, $charged_currency));
+        }
 
         // Charged more than the checkout quote: tell the merchant rather than bill
         // silently, naming the carrier pickup fee when that is part of the charge.
@@ -1043,6 +1060,54 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * How a create response says the charge was paid, when account credit (from a void
+     * or a refund) paid some or all of it; null when none was spent. Both fields are 0
+     * for an account billed on its statement, and absent from APIs before 2026-10-11.
+     *
+     * @return array{credit_cents: int, card_cents: int}|null
+     */
+    public static function credit_payment_from_response(array $response): ?array {
+        $credit_cents = (int) ($response['credit_applied_cents'] ?? 0);
+        if ($credit_cents <= 0) {
+            return null;
+        }
+        return ['credit_cents' => $credit_cents, 'card_cents' => max(0, (int) ($response['card_charged_cents'] ?? 0))];
+    }
+
+    /**
+     * The order note for a booking that account credit paid some or all of.
+     *
+     * @param array    $credit_payment credit_payment_from_response()
+     * @param int|null $price_cents    The shipment's whole cost (price_cents), if known
+     */
+    public static function describe_credit_payment(array $credit_payment, ?int $price_cents, string $currency): string {
+        $credit_cents = (int) ($credit_payment['credit_cents'] ?? 0);
+        $card_cents = (int) ($credit_payment['card_cents'] ?? 0);
+        if ($card_cents === 0) {
+            return sprintf(
+                /* translators: %s: amount paid from account credit */
+                __('Your Sure As Ship account credit paid this shipment in full (%s); your card was not charged.', 'sure-as-ship-for-woocommerce'),
+                SureAsShip_API::format_money_text($credit_cents, $currency)
+            );
+        }
+        if ($price_cents !== null) {
+            return sprintf(
+                /* translators: 1: amount paid from account credit, 2: the shipment's whole cost, 3: amount charged to the card */
+                __('Your Sure As Ship account credit paid %1$s of this shipment\'s %2$s; your card was charged %3$s.', 'sure-as-ship-for-woocommerce'),
+                SureAsShip_API::format_money_text($credit_cents, $currency),
+                SureAsShip_API::format_money_text($price_cents, $currency),
+                SureAsShip_API::format_money_text($card_cents, $currency)
+            );
+        }
+        return sprintf(
+            /* translators: 1: amount paid from account credit, 2: amount charged to the card */
+            __('Your Sure As Ship account credit paid %1$s of this shipment; your card was charged %2$s.', 'sure-as-ship-for-woocommerce'),
+            SureAsShip_API::format_money_text($credit_cents, $currency),
+            SureAsShip_API::format_money_text($card_cents, $currency)
+        );
+    }
+
+    /**
      * The agreed pickup window from a create response (pickup_window), normalized to
      * H:i times, or null when the response has none or it is malformed.
      *
@@ -1143,7 +1208,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {

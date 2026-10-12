@@ -1052,6 +1052,11 @@ final class SureAsShip_WooCommerce {
                     <?php if ($charged_cents !== '' && $charged_cents !== null): ?>
                         <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money((int) $charged_cents, $account_currency)); ?></p>
                     <?php endif; ?>
+                    <?php $credit_payment = $order->get_meta(SureAsShip_Order_Handler::CREDIT_PAYMENT_META); ?>
+                    <?php if (is_array($credit_payment) && (int) ($credit_payment['credit_cents'] ?? 0) > 0): ?>
+                        <p><strong><?php esc_html_e('Account credit applied:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money(-(int) $credit_payment['credit_cents'], $account_currency)); ?></p>
+                        <p><strong><?php esc_html_e('Paid by card:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money((int) ($credit_payment['card_cents'] ?? 0), $account_currency)); ?></p>
+                    <?php endif; ?>
 
                     <?php
                     $breakdown = is_array($rate_data['breakdown'] ?? null) ? $rate_data['breakdown'] : null;

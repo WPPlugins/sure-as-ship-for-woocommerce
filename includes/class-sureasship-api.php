@@ -494,10 +494,8 @@ class SureAsShip_API {
                 'city' => $to_address['city'],
                 'province' => $to_address['province'],
                 'country' => $to_address['country'],
-                // Sent so the API can classify residential per-address (no company
-                // => residential) and price the residential surcharge into the quote.
                 'company' => $to_address['company'],
-            ],
+            ] + self::street_fields($to_address), // lets UPS classify the address and price on it
             'items' => $items,
             'packing' => $this->build_packing_config(),
             // Global accessorial options from plugin settings, priced into the quote.
@@ -962,6 +960,24 @@ class SureAsShip_API {
      */
     public function get_return_qr_url(string $return_id): string {
         return $this->api_url . "/returns/{$return_id}/qr";
+    }
+
+    /**
+     * The street lines of an address for a rate request: address1 and address2 when
+     * set, nothing when blank (the cart page's shipping calculator asks for no street).
+     *
+     * Given the street, the carrier (UPS) classifies the address as residential or
+     * commercial itself and prices on its own answer, which is the one it bills.
+     * Without it the quote rests on the API's residential default, so a business
+     * address was quoted the residential price (UPS invoice 0000001G1245416).
+     *
+     * @return array{address1?: string, address2?: string}
+     */
+    public static function street_fields(array $address): array {
+        return array_filter([
+            'address1' => trim((string) ($address['address1'] ?? '')),
+            'address2' => trim((string) ($address['address2'] ?? '')),
+        ], static fn(string $line): bool => $line !== '');
     }
 
     /**

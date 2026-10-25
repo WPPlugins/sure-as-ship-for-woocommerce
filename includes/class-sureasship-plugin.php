@@ -410,6 +410,29 @@ final class SureAsShip_WooCommerce {
                     : ''
             );
         }
+
+        $ddp_unavailable = get_option(SureAsShip_Shipping_Method::US_DDP_UNAVAILABLE_OPTION);
+        if (is_array($ddp_unavailable) && (int) ($ddp_unavailable['time'] ?? 0) < time() - SureAsShip_Shipping_Method::US_DDP_NOTICE_DAYS * DAY_IN_SECONDS) {
+            delete_option(SureAsShip_Shipping_Method::US_DDP_UNAVAILABLE_OPTION);
+        } elseif (is_array($ddp_unavailable)) {
+            $links = [];
+            foreach ((array) ($ddp_unavailable['products'] ?? []) as $product_id => $name) {
+                $links[] = sprintf('<a href="%s">%s</a>', esc_url(admin_url('post.php?post=' . (int) $product_id . '&action=edit')), esc_html((string) $name));
+            }
+            printf(
+                '<div class="notice notice-warning"><p>%s <a href="%s" target="_blank" rel="noopener noreferrer">%s</a></p>%s</div>',
+                esc_html(sprintf(
+                    /* translators: %d: number of days the notice stays */
+                    __('Sure As Ship left U.S. rates with prepaid duty out of checkout for a cart: an item in it falls under a U.S. anti-dumping or countervailing duty order, or an import quota. U.S. customs requires a formal entry for these goods, so the duty cannot be prepaid and Canada Post cannot carry them. FedEx, Purolator and UPS rates are still offered for such a cart when the recipient pays the duties, which is set in your Sure As Ship company settings; otherwise, leave the item out of U.S. orders. This notice goes away %d days after the last such cart.', 'sure-as-ship-for-woocommerce'),
+                    SureAsShip_Shipping_Method::US_DDP_NOTICE_DAYS
+                )),
+                esc_url($this->api->dashboard_url('/user/company')),
+                esc_html__('Open Company settings in Sure As Ship', 'sure-as-ship-for-woocommerce'),
+                $links
+                    ? '<p>' . esc_html__('Products in that cart:', 'sure-as-ship-for-woocommerce') . ' ' . wp_kses_post(implode(', ', $links)) . '</p>'
+                    : ''
+            );
+        }
     }
 
     /**
@@ -1518,16 +1541,17 @@ final class SureAsShip_WooCommerce {
 
         // The carrier did not confirm, or would not cancel the pickup: pass the API's warning
         // on, never "voided successfully".
+        $credit_sentence = (string) ($result['credit_sentence'] ?? '');
         if (!empty($result['warnings'])) {
             wp_send_json_success([
-                'message' => implode("\n", $result['warnings']),
+                'message' => implode("\n", $result['warnings']) . $credit_sentence,
                 'carrier_unconfirmed' => !empty($result['carrier_unconfirmed']),
                 'pickup_still_scheduled' => !empty($result['pickup_still_scheduled']),
             ]);
         }
 
         wp_send_json_success([
-            'message' => __('Shipment voided successfully.', 'sure-as-ship-for-woocommerce'),
+            'message' => __('Shipment voided successfully.', 'sure-as-ship-for-woocommerce') . $credit_sentence,
             'carrier_unconfirmed' => false,
             'pickup_still_scheduled' => false,
         ]);
@@ -1659,11 +1683,19 @@ final class SureAsShip_WooCommerce {
 
         $handler = new SureAsShip_Order_Handler($this->api);
         $this->save_posted_export_declaration($handler, $order);
-        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'));
+        // The price the dialog showed, so the API never charges more than that.
+        $expected = $this->post_text('expected_price_cents');
+        $expected_price_cents = ctype_digit($expected) ? (int) $expected : null;
+        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents);
 
         if (is_wp_error($result)) {
             $this->note_manual_booking_failure($order, $result);
-            wp_send_json_error(['message' => $result->get_error_message(), 'field' => SureAsShip_Order_Handler::error_field($result)]);
+            wp_send_json_error([
+                'message' => $result->get_error_message(),
+                'field' => SureAsShip_Order_Handler::error_field($result),
+                // The dialog reloads its prices so Book takes the new one.
+                'code' => SureAsShip_Order_Handler::is_price_changed($result) ? 'PRICE_CHANGED' : '',
+            ]);
         }
 
         wp_send_json_success([

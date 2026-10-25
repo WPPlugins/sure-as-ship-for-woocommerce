@@ -42,6 +42,18 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     public const HS_CODE_REQUIRED_OPTION = 'sureasship_hs_code_required';
 
     /**
+     * Option recording that a U.S. quote had rates whose duty cannot be prepaid (the
+     * API's duty_unavailable_reason 'us_ddp_unavailable': an item under a U.S.
+     * anti-dumping or countervailing duty order, or an import quota), for the admin
+     * notice: ['products' => [product_id => name], 'time' => int]. Nothing later proves
+     * the item was dealt with, so the notice ages out after US_DDP_NOTICE_DAYS.
+     */
+    public const US_DDP_UNAVAILABLE_OPTION = 'sureasship_us_ddp_unavailable';
+
+    /** Days the U.S. duty notice shows after the last such quote (the Shopify app's 14). */
+    public const US_DDP_NOTICE_DAYS = 14;
+
+    /**
      * API error codes that refuse the account, not the cart.
      */
     private const ACCOUNT_BLOCKED_CODES = ['ACCOUNT_SUSPENDED', 'BYOC_NOT_CONFIGURED'];
@@ -297,6 +309,13 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 ],
                 'description' => __('Books the service the customer chose at checkout, in the background, when the order reaches this status. With a live key each booking is charged to your Sure As Ship account.', 'sure-as-ship-for-woocommerce'),
             ],
+            'auto_book_other_rates' => [
+                'title' => __('Orders at Your Own Rates', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Also auto-book orders placed at your own shipping rates (free shipping, flat rate) or at the fallback rate, with the cheapest tracked service', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __('Uses the auto-book status above. Picks the cheapest service that comes with a tracking number, priced as your Sure As Ship account pays for it, and notes on the order which one and why. Local pickup orders are never booked. When this is off, those orders wait for you to book them from the order screen.', 'sure-as-ship-for-woocommerce'),
+            ],
             'notify_customer' => [
                 'title' => __('Tracking Email', 'sure-as-ship-for-woocommerce'),
                 'type' => 'checkbox',
@@ -431,8 +450,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'customs_default_terms_of_sale' => [
                 'title' => __('Default Incoterm', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'select',
-                'default' => 'DAP',
+                // Sends no term, so the company's own default applies (hub CustomsTermsOfSale).
+                // DAP was the default, and it overrode the company's term on every booking.
+                'default' => '',
+                'description' => __('Who pays the duties decides the term. Sure As Ship books DDP wherever the duties are prepaid (Canada Post to the U.S. always, other carriers when your Sure As Ship company settings prepay them) and a recipient-pays term otherwise. A term chosen here is used only where it agrees with who pays.', 'sure-as-ship-for-woocommerce'),
                 'options' => [
+                    '' => __('Use my Sure As Ship company setting', 'sure-as-ship-for-woocommerce'),
                     'DDP' => __('DDP — Delivered Duty Paid', 'sure-as-ship-for-woocommerce'),
                     'DAP' => __('DAP — Delivered at Place', 'sure-as-ship-for-woocommerce'),
                     'EXW' => __('EXW — Ex Works', 'sure-as-ship-for-woocommerce'),
@@ -828,6 +851,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                         'postal' => '',
                         'country' => 'CA',
                         'phone' => '',
+                        // A new location starts residential: a wrong "business" answer
+                        // under-quotes the carrier's residential pickup surcharge.
+                        'residential' => true,
                         'is_default' => false,
                     ]); ?>
                 </script>
@@ -932,6 +958,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     /**
      * Initial ship-from location for a store that has not saved one yet: the legacy
      * single-location fields if present, otherwise the WooCommerce store address.
+     * Residential until the merchant says otherwise, as the API assumes for an
+     * address sent without the flag.
      */
     private static function default_origin_from_store(): array {
         $settings = get_option('woocommerce_sureasship_settings', []);
@@ -949,6 +977,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'postal' => $settings['origin_postal'] ?? '',
                 'country' => ($settings['origin_country'] ?? '') ?: 'CA',
                 'phone' => $settings['origin_phone'] ?? '',
+                'residential' => true,
                 'is_default' => true,
             ];
         }
@@ -969,6 +998,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'postal' => strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) get_option('woocommerce_store_postcode', ''))),
             'country' => $country,
             'phone' => '',
+            'residential' => true,
             'is_default' => true,
         ];
     }
@@ -1279,6 +1309,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         }
         if ($dest_country === 'US' && strtoupper((string) ($from_address['country'] ?? 'CA')) !== 'US') {
             $this->note_hs_code_required($rates, $package);
+            $this->note_us_ddp_unavailable($rates, $package);
         }
 
         // Cache for 15 minutes; "no carrier serves this" is a real answer too, cached
@@ -1336,6 +1367,45 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
+     * True for a rate whose U.S. duty cannot be prepaid: an item falls under a U.S.
+     * anti-dumping or countervailing duty order, or an import quota. POST /shipments
+     * refuses it with US_DDP_UNAVAILABLE, so it is never offered. Takes a rate as the
+     * API sends it or as SureAsShip_API::get_rates() returns it (same key in both).
+     */
+    public static function is_us_ddp_unavailable(array $rate): bool {
+        return ($rate['duty_unavailable_reason'] ?? null) === 'us_ddp_unavailable';
+    }
+
+    /**
+     * Tell the merchant when U.S. rates were left out because their duty cannot be
+     * prepaid, naming the cart's products: the API does not say which item is covered.
+     * The newest such cart replaces an older one, and a later quote clears nothing.
+     */
+    private function note_us_ddp_unavailable(array $rates, array $package): void {
+        $found = false;
+        foreach ($rates as $rate) {
+            $found = $found || self::is_us_ddp_unavailable($rate);
+        }
+        if (!$found) {
+            return;
+        }
+
+        $products = [];
+        foreach ($package['contents'] ?? [] as $item) {
+            $product = $item['data'] ?? null;
+            if (!$product instanceof WC_Product || !$product->needs_shipping()) {
+                continue;
+            }
+            // Name the parent product, which is the one the merchant edits.
+            $parent = $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : null;
+            $editable = $parent ?: $product;
+            $products[$editable->get_id()] = $editable->get_name();
+        }
+        update_option(self::US_DDP_UNAVAILABLE_OPTION, ['products' => array_slice($products, 0, 10, true), 'time' => time()], false);
+        $this->log_warning('rates.us_ddp_unavailable', 'U.S. rates with prepaid duty were not offered: an item falls under a U.S. anti-dumping or countervailing duty order, or an import quota. Products: ' . implode(', ', $products));
+    }
+
+    /**
      * Carriers selected in settings. Empty means every carrier on the account.
      *
      * @return string[]
@@ -1349,6 +1419,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * Add rates from API response
      */
     private function add_rates_from_api(array $rates) {
+        // A rate whose U.S. duty cannot be prepaid would sell the shopper shipping that
+        // can never be booked as sold. A rate whose duty the recipient pays is still offered.
+        $rates = array_filter($rates, static fn($rate) => !self::is_us_ddp_unavailable((array) $rate));
         if (empty($rates)) {
             return;
         }
@@ -1566,7 +1639,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * Cache key for a rate request.
      *
      * Varies on everything that changes the quote: the account (key fingerprint),
-     * origin, destination (including company, which drives residential pricing),
+     * origin, destination (including the street, which UPS classifies as residential
+     * or commercial and prices on, so an edited street is quoted afresh),
      * every product's weight, dimensions and line value, a cross-border cart's customs
      * lines, the store currency, and the rating settings. Value, currency and the
      * customs lines matter for a cross-border cart: the prepaid duty is quoted on them,
@@ -1585,6 +1659,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $dest['country'] ?? '',
             $dest['state'] ?? '',
             strtolower(trim((string) ($dest['city'] ?? ''))),
+            strtolower(trim((string) ($dest['address_1'] ?? $dest['address'] ?? ''))),
+            strtolower(trim((string) ($dest['address_2'] ?? ''))),
             (trim((string) ($dest['company'] ?? '')) !== '') ? 'biz' : 'res',
             wp_json_encode([
                 $settings['carriers'] ?? null,

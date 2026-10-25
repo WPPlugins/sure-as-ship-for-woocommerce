@@ -328,6 +328,29 @@
                 });
         },
 
+        /**
+         * Fetch the order's prices again into the open dialog and select keepKey.
+         */
+        reloadQuote: function (keepKey) {
+            var self = this;
+            var $modal = $('#sureasship-quote-modal');
+            self.selectedRate = null;
+            $modal.find('.sureasship-confirm-booking').prop('disabled', true);
+            $modal.find('.sureasship-loading-state').removeClass('sureasship-hidden');
+            $modal.find('.sureasship-quote-result, .sureasship-error-state').addClass('sureasship-hidden');
+            self.post('sureasship_get_quote', { order_id: self.currentOrderId, origin_id: self.currentOriginId || '' })
+                .done(function (response) {
+                    if (response.success) {
+                        self.displayQuoteResult($.extend({}, response.data, { selected_key: keepKey }));
+                    } else {
+                        self.displayQuoteError(errorMessage(response));
+                    }
+                })
+                .fail(function () {
+                    self.displayQuoteError(t('error'));
+                });
+        },
+
         displayQuoteResult: function (data) {
             var $modal = $('#sureasship-quote-modal');
             var $ratesList = $modal.find('.sureasship-rates').empty();
@@ -357,7 +380,16 @@
                 $option.append($radio, $label).appendTo($ratesList);
             });
 
-            $ratesList.find('input').first().trigger('focus');
+            // Open on the customer's pick, else the cheapest tracked service.
+            var $preselected = $ratesList.find('input').filter(function () {
+                var rate = $(this).data('rate');
+                return !!data.selected_key && rate.courier_code + ':' + rate.service_code === data.selected_key;
+            }).first();
+            if ($preselected.length) {
+                $preselected.prop('checked', true).trigger('change').trigger('focus');
+            } else {
+                $ratesList.find('input').first().trigger('focus');
+            }
         },
 
         displayQuoteError: function (message) {
@@ -390,11 +422,14 @@
             self.setBusy($button, t('booking', 'Booking shipment...'));
             $content.addClass('sureasship-loading');
 
+            var booked = self.selectedRate;
             self.post('sureasship_book_with_service', withExportDeclaration({
                 order_id: self.currentOrderId,
-                courier_code: self.selectedRate.courier_code,
-                service_code: self.selectedRate.service_code,
-                service_name: self.selectedRate.service_name,
+                courier_code: booked.courier_code,
+                service_code: booked.service_code,
+                service_name: booked.service_name,
+                // Never charged above the price shown here (the API answers PRICE_CHANGED).
+                expected_price_cents: typeof booked.price_cents === 'number' ? String(booked.price_cents) : '',
                 origin_id: self.currentOriginId || ''
             }))
                 .done(function (response) {
@@ -406,6 +441,11 @@
                     SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
                     $content.removeClass('sureasship-loading');
                     showBookingError(response);
+                    // The price went up and nothing was booked: show today's prices, on the
+                    // same service, so Book accepts the new price.
+                    if (response.data && response.data.code === 'PRICE_CHANGED') {
+                        self.reloadQuote(booked.courier_code + ':' + booked.service_code);
+                    }
                 })
                 .fail(function () {
                     window.alert(t('error'));

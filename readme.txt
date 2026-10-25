@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.14
+Stable tag: 2.0.15
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,7 +40,7 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 
 This plugin needs the Sure As Ship API (https://sureasship.com/api/ecommerce/v1), operated by Sure As Ship, to work. Nothing is sent until you save an API key, and nothing is sent that is not needed for the action below.
 
-* **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination postal code, city, province, country and company name; the weight and dimensions of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code and country of manufacture is also sent, so prepaid US duties can be estimated. No customer name, street address, email or phone number is sent to get rates.
+* **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination street address (once the shopper has entered it), postal code, city, province, country and company name; the weight and dimensions of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code and country of manufacture is also sent, so prepaid US duties can be estimated. The street lets carriers such as UPS tell a business address from a home and price it the way they will bill it. No customer name, email or phone number is sent to get rates.
 * **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights and dimensions; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code and country of manufacture.
 * **When you test the connection, save settings, or open an order**: your API key, to read your account's name, billing status and allowed ship-from countries, and the order's labels, customs documents, and each shipment's status and carrier scans.
 * **When you create a return, void a shipment, download a label or click Refresh tracking**: the Sure As Ship shipment or return ID. Refresh tracking asks Sure As Ship to check with the carrier now.
@@ -107,6 +107,16 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.15 =
+* New: "Orders at Your Own Rates" (off by default). With auto-booking on, an order placed at one of your own shipping rates (such as Free shipping or Flat rate), or at the fallback rate, is booked with the cheapest tracked service that can take it, and an order note says which service and why. Local pickup orders are never booked. For these orders the Book dialog opens on that service
+* New: Void Shipment says how much credit went back to your Sure As Ship account, and why it is less than the charge when it is
+* Fix: Book Shipment never charges more than the price the dialog showed. If the price has gone up since, nothing is booked, you are told the new price, and the dialog shows today's prices so you can book at the new one
+* Fix: Quotes at checkout and on the order screen include the delivery street, so UPS prices a business address as a business, the same as the booking is charged
+* Fix: U.S. rates whose duties cannot be prepaid (goods under an anti-dumping or countervailing duty order, or an import quota) are no longer offered at checkout, and a notice names the products
+* Fix: A booking or return refused for your Sure As Ship billing (such as a prepaid card on file, which Sure As Ship does not accept) or for the new-account shipment limit now says why in Sure As Ship's own words, in the Book dialog, the order notes and the auto-booking notice
+* Changed: "Default Incoterm" now starts as "Use my Sure As Ship company setting" instead of DAP, so your company's own setting applies. A term you already chose is kept
+* Changed: A new ship-from location starts as a residential address, so the carrier's residential pickup charge is never under-quoted. Untick it for a business address. Saved locations keep their setting
 
 = 2.0.14 =
 * New: When your Sure As Ship account credit (from a voided shipment or a refund) pays for some or all of a shipment, the order screen shows the credit applied and the amount paid by card under the shipment cost, and an order note says the same
@@ -225,6 +235,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.15 =
+Can auto-book orders placed at your own shipping rates, never charges more than the price Book Shipment showed, and says what credit a void gave back.
 
 = 2.0.14 =
 Shows on the order screen when your Sure As Ship account credit paid for a shipment, and how much went on your card.

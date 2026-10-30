@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.15
+Stable tag: 2.0.16
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,8 +40,8 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 
 This plugin needs the Sure As Ship API (https://sureasship.com/api/ecommerce/v1), operated by Sure As Ship, to work. Nothing is sent until you save an API key, and nothing is sent that is not needed for the action below.
 
-* **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination street address (once the shopper has entered it), postal code, city, province, country and company name; the weight and dimensions of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code and country of manufacture is also sent, so prepaid US duties can be estimated. The street lets carriers such as UPS tell a business address from a home and price it the way they will bill it. No customer name, email or phone number is sent to get rates.
-* **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights and dimensions; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code and country of manufacture.
+* **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination street address (once the shopper has entered it), postal code, city, province, country and company name; the weight and dimensions of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code, country of manufacture, SKU and product page link is also sent, with its manufacturer part number, barcode and U.S. customs answers when you have entered them, so prepaid US and EU duties can be estimated. The street lets carriers such as UPS tell a business address from a home and price it the way they will bill it. No customer name, email or phone number is sent to get rates.
+* **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights and dimensions; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code, country of manufacture, SKU and product page link, with its manufacturer part number, barcode and U.S. customs answers when you have entered them.
 * **When you test the connection, save settings, or open an order**: your API key, to read your account's name, billing status and allowed ship-from countries, and the order's labels, customs documents, and each shipment's status and carrier scans.
 * **When you create a return, void a shipment, download a label or click Refresh tracking**: the Sure As Ship shipment or return ID. Refresh tracking asks Sure As Ship to check with the carrier now.
 
@@ -107,6 +107,12 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.16 =
+* New: From November 4, 2026, Sure As Ship prepays EU duties and VAT on Canada Post parcels to Austria, Belgium, Cyprus, Denmark, Estonia, Finland, France, Germany, Italy, Luxembourg, Malta, the Netherlands, Portugal, Slovakia, Spain and Sweden. Those rates read "(includes EU duties & VAT)" at checkout, and U.S. rates still read "(includes US duties & taxes)"
+* New: "Manufacturer part or model number" on each product's Shipping tab. EU customs asks for product identifiers from November 1, 2026, so each item's part or model number and its GTIN, UPC, EAN or ISBN barcode are now sent with cross-border quotes and shipments, beside the SKU, which Sure As Ship uses when the part number is blank. A barcode with a wrong check digit is not sent
+* Fix: A booking refused for missing or wrong EU product identifiers says what is wrong, in Sure As Ship's own words, and where to fix it in WooCommerce
+* Changed: The missing-HS-code notice now also covers Canada Post orders to the EU, which are quoted without prepaid duties until every product has an HS code
 
 = 2.0.15 =
 * New: "Orders at Your Own Rates" (off by default). With auto-booking on, an order placed at one of your own shipping rates (such as Free shipping or Flat rate), or at the fallback rate, is booked with the cheapest tracked service that can take it, and an order note says which service and why. Local pickup orders are never booked. For these orders the Book dialog opens on that service
@@ -235,6 +241,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.16 =
+Ready for EU shipments: prepaid EU duties and VAT on Canada Post parcels from November 4, 2026, and the part number and barcode EU customs asks for.
 
 = 2.0.15 =
 Can auto-book orders placed at your own shipping rates, never charges more than the price Book Shipment showed, and says what credit a void gave back.

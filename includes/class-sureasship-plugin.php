@@ -402,7 +402,7 @@ final class SureAsShip_WooCommerce {
             }
             printf(
                 '<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p>%s</div>',
-                esc_html__('Sure As Ship could not estimate U.S. duties at checkout because a product has no HS tariff code, so U.S. orders are quoted without duties and cannot be booked until it has one. Add a Harmonized Code (HS) on each product\'s Shipping tab, or set a Default Harmonized Code (HS) in Sure As Ship settings.', 'sure-as-ship-for-woocommerce'),
+                esc_html__('Sure As Ship could not estimate prepaid duties at checkout because a product has no HS tariff code, so orders to the U.S., and Canada Post orders to the EU, are quoted without duties and cannot be booked until it has one. Add a Harmonized Code (HS) on each product\'s Shipping tab, or set a Default Harmonized Code (HS) in Sure As Ship settings.', 'sure-as-ship-for-woocommerce'),
                 esc_url($settings_url),
                 esc_html__('Open Sure As Ship settings', 'sure-as-ship-for-woocommerce'),
                 $links
@@ -641,6 +641,16 @@ final class SureAsShip_WooCommerce {
             'description' => __('Two-letter ISO country code where this product is manufactured (e.g. US, CN, MX). Falls back to the shipping-method default when blank.', 'sure-as-ship-for-woocommerce'),
         ]);
 
+        // EU product identifiers (from 2026-11-01): the part number here; the barcode is
+        // WooCommerce's own GTIN field on the Inventory tab (SureAsShip_API::eu_product_ids).
+        woocommerce_wp_text_input([
+            'id'          => SureAsShip_API::PART_NUMBER_META,
+            'label'       => __('Manufacturer part or model number', 'sure-as-ship-for-woocommerce'),
+            'desc_tip'    => true,
+            'custom_attributes' => ['maxlength' => (string) SureAsShip_API::PART_NUMBER_MAX],
+            'description' => __('EU customs asks for it on parcels to the EU. If you make the product yourself, use your own model number. When blank, the product\'s SKU is sent instead. The barcode sent is the product\'s GTIN, UPC, EAN, or ISBN on the Inventory tab (a variation\'s own, on the Variations tab), when it has one.', 'sure-as-ship-for-woocommerce'),
+        ]);
+
         echo '</div>';
 
         $this->render_product_us_customs_fields();
@@ -802,6 +812,9 @@ final class SureAsShip_WooCommerce {
         $com = isset($_POST['_sureasship_country_of_manufacture'])
             ? strtoupper(sanitize_text_field(wp_unslash($_POST['_sureasship_country_of_manufacture'])))
             : '';
+        $part = isset($_POST[SureAsShip_API::PART_NUMBER_META])
+            ? SureAsShip_API::clean_part_number(sanitize_text_field(wp_unslash($_POST[SureAsShip_API::PART_NUMBER_META])))
+            : null;
         // phpcs:enable WordPress.Security.NonceVerification.Missing
 
         // HS codes are digits with optional dots; anything else is dropped.
@@ -810,6 +823,13 @@ final class SureAsShip_WooCommerce {
 
         $product->update_meta_data('_sureasship_hs_code', $hs);
         $product->update_meta_data('_sureasship_country_of_manufacture', $com);
+        // Only when the form had the field: a save without it (quick edit, another form)
+        // keeps the part number. A blank field removes it.
+        if ($part === '') {
+            $product->delete_meta_data(SureAsShip_API::PART_NUMBER_META);
+        } elseif ($part !== null) {
+            $product->update_meta_data(SureAsShip_API::PART_NUMBER_META, $part);
+        }
 
         $this->save_product_us_customs_fields($product);
     }

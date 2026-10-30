@@ -35,8 +35,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     public const ACCOUNT_BLOCKED_OPTION = 'sureasship_account_blocked';
 
     /**
-     * Option recording that a U.S. quote could not estimate duties because a product
-     * has no HS code (the API's duty_unavailable_reason 'hs_code_required'), for the
+     * Option recording that a quote with prepaid duty (U.S., or Canada Post to the EU)
+     * could not estimate it because a product has no HS code (the API's
+     * duty_unavailable_reason 'hs_code_required'), for the
      * admin notice: ['products' => [product_id => name], 'time' => int].
      */
     public const HS_CODE_REQUIRED_OPTION = 'sureasship_hs_code_required';
@@ -453,7 +454,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 // Sends no term, so the company's own default applies (hub CustomsTermsOfSale).
                 // DAP was the default, and it overrode the company's term on every booking.
                 'default' => '',
-                'description' => __('Who pays the duties decides the term. Sure As Ship books DDP wherever the duties are prepaid (Canada Post to the U.S. always, other carriers when your Sure As Ship company settings prepay them) and a recipient-pays term otherwise. A term chosen here is used only where it agrees with who pays.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Who pays the duties decides the term. Sure As Ship books DDP wherever the duties are prepaid (Canada Post to the U.S. always, Canada Post to 16 EU countries up to each country\'s value limit from November 4, 2026, other carriers when your Sure As Ship company settings prepay them) and a recipient-pays term otherwise. A term chosen here is used only where it agrees with who pays.', 'sure-as-ship-for-woocommerce'),
                 'options' => [
                     '' => __('Use my Sure As Ship company setting', 'sure-as-ship-for-woocommerce'),
                     'DDP' => __('DDP — Delivered Duty Paid', 'sure-as-ship-for-woocommerce'),
@@ -1307,9 +1308,14 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         if (get_option(self::ACCOUNT_BLOCKED_OPTION)) {
             delete_option(self::ACCOUNT_BLOCKED_OPTION);
         }
-        if ($dest_country === 'US' && strtoupper((string) ($from_address['country'] ?? 'CA')) !== 'US') {
+        $from_country = strtoupper((string) ($from_address['country'] ?? 'CA'));
+        if ($dest_country === 'US' && $from_country !== 'US') {
             $this->note_hs_code_required($rates, $package);
             $this->note_us_ddp_unavailable($rates, $package);
+        } elseif ($from_country !== $dest_country && self::quotes_prepaid_duty($rates)) {
+            // Canada Post to an EU country whose duty is prepaid (from 2026-11-04): the
+            // same estimate, so the same missing HS code. The API says which lanes these are.
+            $this->note_hs_code_required($rates, $package);
         }
 
         // Cache for 15 minutes; "no carrier serves this" is a real answer too, cached
@@ -1321,8 +1327,22 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
-     * Tell the merchant when U.S. duties could not be estimated because a product has
-     * no HS code, naming the cart's products that have none; forget it once a U.S.
+     * True when the API prepays a duty on any of these rates, or tried to: a rate whose
+     * duty is included, or could not be estimated. Every rate is 'not_applicable' where
+     * the recipient pays.
+     */
+    private static function quotes_prepaid_duty(array $rates): bool {
+        foreach ($rates as $rate) {
+            if (in_array($rate['duty_status'] ?? '', ['included', 'unavailable'], true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Tell the merchant when prepaid duties could not be estimated because a product has
+     * no HS code, naming the cart's products that have none; forget it once such a
      * quote comes back with no duty left unestimated. An outage (unavailable, no
      * reason) says nothing either way, so it leaves the notice as it is.
      */
@@ -1363,7 +1383,32 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             }
         }
         update_option(self::HS_CODE_REQUIRED_OPTION, ['products' => array_slice($products, 0, 10, true), 'time' => time()], false);
-        $this->log_warning('rates.hs_code_required', 'U.S. duties could not be estimated: a product has no HS code. Products: ' . implode(', ', $products));
+        $this->log_warning('rates.hs_code_required', 'Prepaid duties could not be estimated: a product has no HS code. Products: ' . implode(', ', $products));
+    }
+
+    /**
+     * What a checkout label adds for a duty included in its price, or '' when none is:
+     * "(includes US duties & taxes)", or "(includes EU duties & VAT)" for a Canada Post
+     * parcel to an EU country whose duty is prepaid (from 2026-11-04). Follows the API's
+     * duty_label; a rate without one (an older API, or one cached before this version)
+     * can only be U.S. duty, the only kind prepaid before. A label this version does not
+     * know is shown in the API's own words.
+     *
+     * @param array $rate A rate as SureAsShip_API::get_rates() returns it
+     */
+    public static function duty_included_text(array $rate): string {
+        if (($rate['duty_status'] ?? '') !== 'included' || (float) ($rate['duty'] ?? 0) <= 0) {
+            return '';
+        }
+        $label = trim((string) ($rate['duty_label'] ?? ''));
+        if ($label === '' || $label === 'US duties & taxes (prepaid)') {
+            return __('(includes US duties & taxes)', 'sure-as-ship-for-woocommerce');
+        }
+        if ($label === 'EU duties & VAT (prepaid)') {
+            return __('(includes EU duties & VAT)', 'sure-as-ship-for-woocommerce');
+        }
+        /* translators: %s: the duty in Sure As Ship's words, e.g. "UK duties & VAT (prepaid)" */
+        return sprintf(__('(includes %s)', 'sure-as-ship-for-woocommerce'), $label);
     }
 
     /**
@@ -1512,8 +1557,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             if ($show_carrier) {
                 $label = $rate['courier_name'] . ' - ' . $label;
             }
-            if (($rate['duty_status'] ?? '') === 'included' && (float) ($rate['duty'] ?? 0) > 0) {
-                $label .= ' ' . __('(includes US duties & taxes)', 'sure-as-ship-for-woocommerce');
+            $duty_words = self::duty_included_text($rate);
+            if ($duty_words !== '') {
+                $label .= ' ' . $duty_words;
             }
             if ($show_delivery) {
                 $delivery_label = self::delivery_estimate_label($rate);

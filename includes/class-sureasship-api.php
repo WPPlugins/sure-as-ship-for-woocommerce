@@ -24,6 +24,12 @@ class SureAsShip_API {
      */
     public const ACCOUNT_CURRENCY_OPTION = 'sureasship_account_currency';
 
+    /** Product meta: the manufacturer's part or model number EU customs asks for (Shipping tab). */
+    public const PART_NUMBER_META = '_sureasship_part_number';
+
+    /** The longest part number Sure As Ship keeps (manufacturer_part_number). */
+    public const PART_NUMBER_MAX = 64;
+
     /**
      * API base URL (E-Commerce API)
      */
@@ -502,8 +508,8 @@ class SureAsShip_API {
             'options' => $this->build_rate_options(),
         ];
 
-        // Cross-border: the cart's customs lines, so the API can quote the prepaid US
-        // duties the booking will charge (and fold them into the shipping price).
+        // Cross-border: the cart's customs lines, so the API can quote the prepaid duties
+        // the booking will charge (US, and Canada Post to the EU) and fold them into the price.
         $from_country = strtoupper((string) ($from_address['country'] ?? 'CA'));
         $to_country = strtoupper((string) $to_address['country']);
         if ($from_country !== $to_country) {
@@ -565,6 +571,10 @@ class SureAsShip_API {
                 // Why an 'unavailable' duty could not be estimated, when the merchant can fix
                 // it: 'hs_code_required' (a product with no HS code). '' otherwise, or from older APIs.
                 'duty_unavailable_reason' => is_string($rate['duty_unavailable_reason'] ?? null) ? $rate['duty_unavailable_reason'] : '',
+                // The words for an included duty: "US duties & taxes (prepaid)" or "EU duties
+                // & VAT (prepaid)" (Canada Post to the EU, from 2026-11-04). '' from older APIs,
+                // which only ever prepaid U.S. duty.
+                'duty_label' => is_string($rate['duty_label'] ?? null) ? trim($rate['duty_label']) : '',
                 // Billing currency of the account. Older API versions omit it; the
                 // shipping method treats a missing currency as "unknown", not CAD.
                 'currency' => isset($rate['currency']) ? strtoupper((string) $rate['currency']) : '',
@@ -700,7 +710,66 @@ class SureAsShip_API {
             'weight_lb' => round($weight_lb, 3),
             'sku' => mb_substr($sku, 0, 128),
         ] + (preg_match('#^https?://#i', $url) ? ['product_url' => $url] : [])
+          + $this->eu_product_ids($product, $parent)
           + $this->us_customs_answers($product, $parent);
+    }
+
+    /**
+     * The EU's product identifiers for a customs line (from 2026-11-01, on Canada Post
+     * parcels to the EU countries whose duty is prepaid): the manufacturer's part or model
+     * number (product meta, else the parent's) and the barcode (WooCommerce's own GTIN,
+     * UPC, EAN or ISBN field, WC 9.2+). Each key is left out when blank. A barcode that is
+     * not a real one is left out too, since Sure As Ship would refuse the booking for it
+     * (422 EU_PRODUCT_IDS_REQUIRED); the SKU on every line already identifies the item.
+     *
+     * @param WC_Product $product
+     * @param WC_Product|null|false $parent
+     * @return array{manufacturer_part_number?: string, barcode?: string}
+     */
+    private function eu_product_ids($product, $parent): array {
+        $ids = [];
+        $part = self::clean_part_number((string) $product->get_meta(self::PART_NUMBER_META));
+        if ($part === '' && $parent) {
+            $part = self::clean_part_number((string) $parent->get_meta(self::PART_NUMBER_META));
+        }
+        if ($part !== '') {
+            $ids['manufacturer_part_number'] = $part;
+        }
+        // The product's own barcode only: a variation's parent's is a different item's.
+        $barcode = method_exists($product, 'get_global_unique_id') ? self::barcode_digits((string) $product->get_global_unique_id()) : '';
+        if ($barcode !== '' && self::is_valid_barcode($barcode)) {
+            $ids['barcode'] = $barcode;
+        }
+        return $ids;
+    }
+
+    /** A part or model number as Sure As Ship stores it: trimmed, single-spaced, at most 64 characters. */
+    public static function clean_part_number(string $raw): string {
+        $part = trim((string) preg_replace('/\s+/u', ' ', $raw));
+        return mb_substr($part, 0, self::PART_NUMBER_MAX);
+    }
+
+    /** A barcode with its spaces and dashes removed, as Sure As Ship reads it. */
+    public static function barcode_digits(string $raw): string {
+        return (string) preg_replace('/[\s\-]+/', '', $raw);
+    }
+
+    /**
+     * Whether a barcode is a real GTIN: 8, 12, 13 or 14 digits (EAN-8, UPC-A, EAN-13 or
+     * ISBN-13, GTIN-14) whose last digit is the check digit. The same test as Sure As Ship's
+     * (hub App\Support\EuProductIds::barcodeIsValid).
+     */
+    public static function is_valid_barcode(string $digits): bool {
+        if (!preg_match('/^\d+$/', $digits) || !in_array(strlen($digits), [8, 12, 13, 14], true)) {
+            return false;
+        }
+        $sum = 0;
+        $weight = 3;
+        for ($i = strlen($digits) - 2; $i >= 0; $i--) {
+            $sum += (int) $digits[$i] * $weight;
+            $weight = $weight === 3 ? 1 : 3;
+        }
+        return (10 - ($sum % 10)) % 10 === (int) substr($digits, -1);
     }
 
     /**

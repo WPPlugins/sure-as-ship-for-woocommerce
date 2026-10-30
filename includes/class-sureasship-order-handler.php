@@ -844,6 +844,12 @@ class SureAsShip_Order_Handler {
             // Company settings; in WooCommerce, the plugin's default is the one sent on every line.
             /* translators: %s: the reason Sure As Ship gave */
             $format = __('Sure As Ship could not book this shipment. %s In WooCommerce, the HS code is "Harmonized Code (HS)" on each product\'s Shipping tab, and the default is "Default Harmonized Code (HS)" in WooCommerce > Settings > Shipping > Sure As Ship.', 'sure-as-ship-for-woocommerce');
+        } elseif ($code === 'EU_PRODUCT_IDS_REQUIRED') {
+            // Canada Post to the EU (from 2026-11-01): the API names the items by number, in
+            // the order of the order's lines, and says what each lacks. Its field is
+            // "commodities", which must not read as the product-name advice below.
+            /* translators: %s: the reason Sure As Ship gave */
+            $format = __('Sure As Ship could not book this shipment. %s In WooCommerce, the part or model number is "Manufacturer part or model number" on each product\'s Shipping tab, and the SKU and the barcode ("GTIN, UPC, EAN, or ISBN") are on its Inventory tab, or a variation\'s own panel on the Variations tab.', 'sure-as-ship-for-woocommerce');
         } elseif ($field === self::EXPORT_DECLARATION_FIELD) {
             /* translators: %s: the reason Sure As Ship gave */
             $format = __('Sure As Ship could not book this shipment. %s Enter the number in "Export declaration number" on this order and book again.', 'sure-as-ship-for-woocommerce');

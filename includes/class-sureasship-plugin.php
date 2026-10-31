@@ -135,6 +135,9 @@ final class SureAsShip_WooCommerce {
         add_action('wp_ajax_sureasship_create_return_label', [$this, 'ajax_create_return_label']);
         add_action('wp_ajax_sureasship_create_return_qr', [$this, 'ajax_create_return_qr']);
         add_action('wp_ajax_sureasship_download', [$this, 'ajax_download']);
+
+        // Send all products to the Sure As Ship product catalog (settings page).
+        new SureAsShip_Catalog_Export();
     }
 
     /**
@@ -145,6 +148,7 @@ final class SureAsShip_WooCommerce {
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-api.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-shipping-method.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-order-handler.php';
+        require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-catalog-export.php';
     }
 
     /**
@@ -263,6 +267,11 @@ final class SureAsShip_WooCommerce {
                 /* translators: %d: number of business days */
                 'business_days' => __('%d business days', 'sure-as-ship-for-woocommerce'),
                 'business_day' => __('1 business day', 'sure-as-ship-for-woocommerce'),
+                'exporting' => __('Sending products to Sure As Ship...', 'sure-as-ship-for-woocommerce'),
+                /* translators: 1: products and variations sent so far, 2: products and variations in the store */
+                'export_progress' => __('Sent %1$d of %2$d products and variations...', 'sure-as-ship-for-woocommerce'),
+                /* translators: 1: products sent so far, 2: products being sent */
+                'recheck_progress' => __('Sent %1$d of %2$d products...', 'sure-as-ship-for-woocommerce'),
             ],
         ]);
     }
@@ -479,13 +488,20 @@ final class SureAsShip_WooCommerce {
 
     /**
      * Record a refused manual booking on the order, so the reason stays after the
-     * alert is closed. Only refusals (4xx) are noted: a timeout or outage is retried
-     * on the spot and would only clutter the notes.
+     * alert is closed. Only refusals (4xx) are noted: a timeout, outage or rate limit (429)
+     * is retried on the spot and would only clutter the notes. A 409 is noted only when it is final
+     * (booked at the carrier, unpaid or unconfirmed: support must settle it); a price
+     * change is shown in the dialog, which offers the new price.
      */
     private function note_manual_booking_failure(WC_Order $order, WP_Error $error): void {
         $data = $error->get_error_data();
         $status = is_array($data) ? (int) ($data['status'] ?? 0) : 0;
-        if ($error->get_error_code() !== 'booking_failed' || $status < 400 || $status >= 500 || $status === 409) {
+        if ($error->get_error_code() !== 'booking_failed' || $status < 400 || SureAsShip_API::is_temporary_failure($status)
+            || ($status === 409 && !SureAsShip_Order_Handler::is_final_conflict($error))) {
+            return;
+        }
+        if (SureAsShip_Order_Handler::is_final_conflict($error)) {
+            $order->add_order_note(SureAsShip_Order_Handler::final_conflict_note($error));
             return;
         }
         $order->add_order_note(sprintf(
@@ -1652,7 +1668,7 @@ final class SureAsShip_WooCommerce {
         // Say at connect time what checkout would otherwise only show as "no shipping
         // options": rates in one currency are never shown in a store selling in another.
         $account_currency = strtoupper((string) ($profile_data['billing_currency'] ?? ''));
-        $store_currency = strtoupper(get_woocommerce_currency());
+        $store_currency = SureAsShip_API::base_currency();
         if ($account_currency !== '' && $account_currency !== $store_currency) {
             update_option(SureAsShip_Shipping_Method::CURRENCY_MISMATCH_OPTION, ['store' => $store_currency, 'account' => $account_currency], false);
             $response['warnings'][] = [

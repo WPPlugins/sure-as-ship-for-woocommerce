@@ -81,6 +81,15 @@ class SureAsShip_API {
     }
 
     /**
+     * Whether a failed call's HTTP status means "try again later" rather than a refusal:
+     * no answer (0), a server error (5xx), or 429 RATE_LIMIT_EXCEEDED (a key's per-minute
+     * budget, or an IP that sent too many wrong keys; either clears within the minute).
+     */
+    public static function is_temporary_failure(int $status): bool {
+        return $status === 0 || $status === 429 || $status >= 500;
+    }
+
+    /**
      * Whether the configured key is a test (sandbox) key.
      */
     public function is_test_key(): bool {
@@ -350,6 +359,79 @@ class SureAsShip_API {
     }
 
     /**
+     * The store's base currency (WooCommerce > Settings > General): what product prices and
+     * every shipping method's cost are entered in. A currency switcher such as WooPayments
+     * Multi-Currency changes get_woocommerce_currency() for a shopper who picks another
+     * currency and converts prices and shipping costs from this one.
+     */
+    public static function base_currency(): string {
+        $base = strtoupper(trim((string) get_option('woocommerce_currency', '')));
+        return $base !== '' ? $base : strtoupper((string) get_woocommerce_currency());
+    }
+
+    /**
+     * What one unit of the currency the shopper sees is worth in the base currency: 1.0
+     * when they see the base currency, the inverse of WooPayments Multi-Currency's rate for
+     * the currency they picked, or null when another switcher shows a currency whose rate
+     * is not known here.
+     */
+    public static function shopper_to_base_factor(): ?float {
+        $shown = strtoupper((string) get_woocommerce_currency());
+        $base = self::base_currency();
+        if ($shown === $base) {
+            return 1.0;
+        }
+        if (!function_exists('WC_Payments_Multi_Currency')) {
+            return null;
+        }
+        // An older WooPayments without these methods throws an Error, caught below.
+        try {
+            if (!\WCPay\MultiCurrency\MultiCurrency::is_enabled()) {
+                return null;
+            }
+            $multi_currency = WC_Payments_Multi_Currency();
+            $selected = $multi_currency->get_selected_currency();
+            $rate = (float) $selected->get_rate();
+            if ($rate > 0 && strtoupper((string) $selected->get_code()) === $shown
+                && strtoupper((string) $multi_currency->get_default_currency()->get_code()) === $base) {
+                return 1 / $rate;
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * The same for an order: 1.0 when it was paid in the base currency, the inverse of
+     * the exchange rate WooPayments Multi-Currency recorded on it when the shopper paid in
+     * another, or null when the order's currency and its rate are not known here.
+     *
+     * @param WC_Order $order
+     */
+    public static function order_to_base_factor($order): ?float {
+        $paid = strtoupper((string) $order->get_currency());
+        $base = self::base_currency();
+        if ($paid === '' || $paid === $base) {
+            return 1.0;
+        }
+        $rate = (float) $order->get_meta('_wcpay_multi_currency_order_exchange_rate');
+        $rated_from = strtoupper((string) $order->get_meta('_wcpay_multi_currency_order_default_currency'));
+        return ($rate > 0 && $rated_from === $base) ? 1 / $rate : null;
+    }
+
+    /**
+     * An amount restated into the base currency, rounded UP to the cent as Sure As Ship
+     * restates customs values: a declaration a cent light is under-valued.
+     */
+    public static function to_base_amount(float $amount, float $factor): float {
+        if ($factor === 1.0) {
+            return $amount;
+        }
+        return ceil(round($amount * $factor * 100, 6)) / 100;
+    }
+
+    /**
      * Format an amount the Sure As Ship account is billed, in the currency it is
      * billed in (never assumed to be the store currency). HTML, as wc_price().
      *
@@ -513,10 +595,14 @@ class SureAsShip_API {
         $from_country = strtoupper((string) ($from_address['country'] ?? 'CA'));
         $to_country = strtoupper((string) $to_address['country']);
         if ($from_country !== $to_country) {
-            $request_data['commodities'] = $this->build_cart_commodities($package['contents'], $from_country);
-            // The cart's values are in the store currency; without this the API reads
-            // them as the account's billing currency and quotes duty on the wrong amount.
-            $request_data['customs'] = ['currency' => strtoupper(get_woocommerce_currency())];
+            // The cart's values are in the currency the shopper sees, which a currency
+            // switcher may have converted from the base currency. They are sent in the base
+            // currency when its rate is known (Sure As Ship states a declaration in CAD or
+            // USD only), and the currency is named either way, or the API reads them as the
+            // account's billing currency and quotes duty on the wrong amount.
+            $to_base = self::shopper_to_base_factor();
+            $request_data['commodities'] = $this->build_cart_commodities($package['contents'], $from_country, $to_base ?? 1.0);
+            $request_data['customs'] = ['currency' => $to_base !== null ? self::base_currency() : strtoupper(get_woocommerce_currency())];
         }
 
         // Add carriers filter if specified
@@ -658,26 +744,6 @@ class SureAsShip_API {
      * @param float $unit_value Price paid per unit; <= 0 falls back to the product price.
      */
     public function build_commodity($product, int $quantity, float $unit_value, string $from_country): array {
-        $settings = get_option('woocommerce_sureasship_settings', []);
-        $default_hs_code = (string) ($settings['customs_default_hs_code'] ?? '');
-        $default_description = (string) ($settings['customs_default_description'] ?? '');
-        // An unset select is '' and "set per product" is 'OTHER': both mean "no
-        // shipment-level default", so fall back to the origin country rather than
-        // sending an empty country of manufacture (a customs hold).
-        $raw_default_mfr = strtoupper(trim((string) ($settings['customs_default_country_of_manufacture'] ?? '')));
-        $default_country_of_mfr = ($raw_default_mfr === '' || $raw_default_mfr === 'OTHER') ? strtoupper($from_country) : $raw_default_mfr;
-
-        $parent = $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : null;
-
-        $hs = trim((string) $product->get_meta('_sureasship_hs_code'));
-        if ($hs === '' && $parent) {
-            $hs = trim((string) $parent->get_meta('_sureasship_hs_code'));
-        }
-        $mfr = strtoupper(trim((string) $product->get_meta('_sureasship_country_of_manufacture')));
-        if ($mfr === '' && $parent) {
-            $mfr = strtoupper(trim((string) $parent->get_meta('_sureasship_country_of_manufacture')));
-        }
-
         // Customs rejects or holds a $0 commodity, so clamp to a $1 minimum.
         if ($unit_value <= 0) {
             $unit_value = (float) $product->get_price();
@@ -692,6 +758,51 @@ class SureAsShip_API {
             $weight_lb = 0.5;
         }
 
+        $fields = $this->product_customs_fields($product, $from_country);
+        return [
+            'description' => $fields['description'],
+            'harmonized_code' => $fields['harmonized_code'],
+            'country_of_manufacture' => $fields['country_of_manufacture'],
+            'quantity' => $quantity,
+            'unit_value_cents' => (int) round($unit_value * 100),
+            'weight_lb' => round($weight_lb, 3),
+        ] + $fields;
+    }
+
+    /**
+     * What every customs line says about a product, whatever the quantity or price: its
+     * name, HS code and country of manufacture (the product's, else its parent's, else the
+     * plugin defaults), its SKU, product_url, EU identifiers and U.S. customs answers.
+     * Order lines and checkout quotes describe a product with this. "Send all products"
+     * (SureAsShip_Catalog_Export) uses it too, without the defaults ($with_defaults false):
+     * the catalog gets only the product's own answers, so Sure As Ship can say what each one
+     * is missing (hub 5a, 2026-10-30). A booking still sends the defaults, and the hub fills a
+     * blank catalog HS code from the line when the product ships.
+     *
+     * @param WC_Product $product
+     * @return array{description: string, harmonized_code: ?string, country_of_manufacture: string, sku: string, product_url?: string, manufacturer_part_number?: string, barcode?: string, metals?: array, regulated?: array, cusma_qualifies?: bool}
+     */
+    public function product_customs_fields($product, string $from_country, bool $with_defaults = true): array {
+        $settings = $with_defaults ? get_option('woocommerce_sureasship_settings', []) : [];
+        $default_hs_code = (string) ($settings['customs_default_hs_code'] ?? '');
+        $default_description = (string) ($settings['customs_default_description'] ?? '');
+        // An unset select is '' and "set per product" is 'OTHER': both mean "no
+        // shipment-level default", so fall back to the origin country rather than
+        // sending an empty country of manufacture (a customs hold).
+        $raw_default_mfr = strtoupper(trim((string) ($settings['customs_default_country_of_manufacture'] ?? '')));
+        $default_country_of_mfr = !$with_defaults ? '' : (($raw_default_mfr === '' || $raw_default_mfr === 'OTHER') ? strtoupper($from_country) : $raw_default_mfr);
+
+        $parent = $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : null;
+
+        $hs = trim((string) $product->get_meta('_sureasship_hs_code'));
+        if ($hs === '' && $parent) {
+            $hs = trim((string) $parent->get_meta('_sureasship_hs_code'));
+        }
+        $mfr = strtoupper(trim((string) $product->get_meta('_sureasship_country_of_manufacture')));
+        if ($mfr === '' && $parent) {
+            $mfr = strtoupper(trim((string) $parent->get_meta('_sureasship_country_of_manufacture')));
+        }
+
         // The SKU (a variation without one gets its parent's), else woo-<id> or
         // woo-v<variation id>, prefixed so it cannot match a real numeric SKU. The API
         // keeps each product's U.S. customs answers by it, as Shopify's shopify-v<id>.
@@ -702,16 +813,27 @@ class SureAsShip_API {
         $url = (string) $product->get_permalink();
 
         return [
-            'description' => $product->get_name() ?: ($default_description ?: 'Merchandise'),
+            'description' => $product->get_name() ?: ($with_defaults ? ($default_description ?: 'Merchandise') : ''),
             'harmonized_code' => $hs !== '' ? $hs : ($default_hs_code !== '' ? $default_hs_code : null),
             'country_of_manufacture' => $mfr !== '' ? $mfr : $default_country_of_mfr,
-            'quantity' => $quantity,
-            'unit_value_cents' => (int) round($unit_value * 100),
-            'weight_lb' => round($weight_lb, 3),
             'sku' => mb_substr($sku, 0, 128),
         ] + (preg_match('#^https?://#i', $url) ? ['product_url' => $url] : [])
           + $this->eu_product_ids($product, $parent)
           + $this->us_customs_answers($product, $parent);
+    }
+
+    /**
+     * Send products to Sure As Ship's customs product catalog ("Send all products"): 1 to 200 per
+     * call. Each answer says whether the product is stored and what it still needs.
+     *
+     * @param array<int,array<string,mixed>> $products The POST /products/customs shape
+     * @return array|WP_Error
+     */
+    public function export_customs_products(array $products) {
+        if (!$this->is_configured()) {
+            return new WP_Error('not_configured', __('Enter your Sure As Ship API key and save the settings first.', 'sure-as-ship-for-woocommerce'));
+        }
+        return $this->request('POST', '/products/customs', ['products' => array_values($products)], 60);
     }
 
     /**
@@ -736,11 +858,21 @@ class SureAsShip_API {
             $ids['manufacturer_part_number'] = $part;
         }
         // The product's own barcode only: a variation's parent's is a different item's.
-        $barcode = method_exists($product, 'get_global_unique_id') ? self::barcode_digits((string) $product->get_global_unique_id()) : '';
+        $barcode = self::barcode_digits(self::product_barcode($product));
         if ($barcode !== '' && self::is_valid_barcode($barcode)) {
             $ids['barcode'] = $barcode;
         }
         return $ids;
+    }
+
+    /**
+     * The barcode typed in WooCommerce's GTIN, UPC, EAN or ISBN field (WooCommerce 9.2+;
+     * older versions have no such field), trimmed, as typed.
+     *
+     * @param WC_Product $product
+     */
+    public static function product_barcode($product): string {
+        return method_exists($product, 'get_global_unique_id') ? trim((string) $product->get_global_unique_id()) : '';
     }
 
     /** A part or model number as Sure As Ship stores it: trimmed, single-spaced, at most 64 characters. */
@@ -803,8 +935,9 @@ class SureAsShip_API {
      * Customs commodities for a WooCommerce cart package's contents.
      *
      * @param array $contents WC_Cart package contents
+     * @param float $to_base  shopper_to_base_factor(): restates the cart's values in the base currency
      */
-    public function build_cart_commodities(array $contents, string $from_country): array {
+    public function build_cart_commodities(array $contents, string $from_country, float $to_base = 1.0): array {
         $commodities = [];
         foreach ($contents as $item) {
             $product = $item['data'] ?? null;
@@ -813,7 +946,7 @@ class SureAsShip_API {
             }
             $quantity = max(1, (int) ($item['quantity'] ?? 1));
             $unit_value = isset($item['line_subtotal']) ? (float) $item['line_subtotal'] / $quantity : 0.0;
-            $commodities[] = $this->build_commodity($product, $quantity, $unit_value, $from_country);
+            $commodities[] = $this->build_commodity($product, $quantity, self::to_base_amount($unit_value, $to_base), $from_country);
         }
         return $commodities;
     }

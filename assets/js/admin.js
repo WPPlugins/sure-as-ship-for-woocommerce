@@ -72,6 +72,8 @@
 
         bindEvents: function () {
             $(document).on('click', '.sureasship-test-connection', this.testConnection.bind(this));
+            $(document).on('click', '.sureasship-export-products', this.exportProducts.bind(this, 'all'));
+            $(document).on('click', '.sureasship-export-recheck', this.exportProducts.bind(this, 'ids'));
             $(document).on('click', '.sureasship-book-shipment', this.bookShipment.bind(this));
             $(document).on('click', '.sureasship-void-shipment', this.voidShipment.bind(this));
             $(document).on('click', '.sureasship-refresh-tracking', this.refreshTracking.bind(this));
@@ -162,6 +164,72 @@
                 .always(function () {
                     SureAsShip.clearBusy($button, t('test_connection', 'Test Connection'));
                 });
+        },
+
+        // ==================
+        // Settings: Send all products to Sure As Ship
+        // ==================
+
+        // Sends the catalog 200 products per request ("all": page by page; "ids": the
+        // listed products again), then shows the panel the server rendered (escaped there).
+        exportProducts: function (mode, e) {
+            e.preventDefault();
+
+            var $panel = $(e.currentTarget).closest('.sureasship-catalog-export');
+            var $status = $panel.find('.sureasship-export-status');
+            var $results = $panel.find('.sureasship-export-results');
+            var $buttons = $panel.find('button');
+            var ids = mode === 'ids'
+                ? String($(e.currentTarget).data('ids') || '').split(',').filter(function (id) { return id !== ''; })
+                : [];
+            var chunk = 200;
+            var run = '';
+
+            $buttons.prop('disabled', true).attr('aria-busy', 'true');
+            $status.removeClass('error').text(t('exporting', 'Sending products to Sure As Ship...'));
+
+            function finish(response) {
+                $buttons.prop('disabled', false).removeAttr('aria-busy');
+                var data = (response && response.data) || {};
+                if (data.html !== undefined && data.html !== '') {
+                    $results.html(data.html);
+                }
+                if (response && response.success) {
+                    $status.text(data.summary || '');
+                    $results.find('.sureasship-export-heading').trigger('focus');
+                } else {
+                    $status.addClass('error').text(errorMessage(response));
+                }
+            }
+
+            function step(page, offset) {
+                var data = mode === 'ids'
+                    ? { mode: 'ids', ids: ids.slice(offset, offset + chunk) }
+                    : { mode: 'all', page: page, run: run };
+                SureAsShip.post('sureasship_export_products', data)
+                    .done(function (response) {
+                        if (!response || !response.success) {
+                            finish(response);
+                            return;
+                        }
+                        var d = response.data || {};
+                        run = d.run || run;
+                        if (mode === 'all' && d.next_page) {
+                            $status.text(format(t('export_progress', 'Sent %1$d of %2$d products and variations...'), d.checked, d.total));
+                            step(d.next_page, 0);
+                        } else if (mode === 'ids' && offset + chunk < ids.length) {
+                            $status.text(format(t('recheck_progress', 'Sent %1$d of %2$d products...'), offset + chunk, ids.length));
+                            step(0, offset + chunk);
+                        } else {
+                            finish(response);
+                        }
+                    })
+                    .fail(function () {
+                        finish(null);
+                    });
+            }
+
+            step(1, 0);
         },
 
         addApiKeyToggle: function () {

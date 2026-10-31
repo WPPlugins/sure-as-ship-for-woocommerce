@@ -16,6 +16,14 @@ class SureAsShip_Order_Handler {
      */
     private const MAX_AUTO_BOOK_ATTEMPTS = 3;
 
+    /**
+     * 409 refusals that are final (hub RefusalStatus, 2026-10-30): the label exists at the
+     * carrier but is unpaid or unconfirmed, and asking again with the same reference only
+     * gets the same answer. Support settles them, so they are never retried. Another 409
+     * (CREATE_IN_PROGRESS, RETURN_IN_PROGRESS) is a request still running, and is retried.
+     */
+    private const FINAL_CONFLICT_CODES = ['PAYMENT_INCOMPLETE', 'PAYMENT_INDETERMINATE', 'CREATE_INCOMPLETE'];
+
     /** The money fields of the API's void answer that the cancel sentence reads. */
     private const VOID_CREDIT_FIELDS = [
         'credit_issued_cents', 'credit_restored_cents', 'card_fee_withheld_cents', 'adjustments_kept_cents',
@@ -434,7 +442,7 @@ class SureAsShip_Order_Handler {
         $data = $result->get_error_data();
         $status = is_array($data) ? (int) ($data['status'] ?? 0) : 0;
         $retryable = $result->get_error_code() === 'booking_in_progress'
-            || $status === 0 || $status === 409 || $status >= 500;
+            || SureAsShip_API::is_temporary_failure($status) || ($status === 409 && !self::is_final_conflict($result));
 
         if ($retryable && $attempts < self::MAX_AUTO_BOOK_ATTEMPTS && function_exists('as_schedule_single_action')) {
             $order->update_meta_data('_sureasship_auto_book_attempts', (string) $attempts);
@@ -450,7 +458,7 @@ class SureAsShip_Order_Handler {
 
         $order->delete_meta_data('_sureasship_auto_book_attempts');
         $order->save();
-        $order->add_order_note(sprintf(
+        $order->add_order_note(self::is_final_conflict($result) ? self::final_conflict_note($result) : sprintf(
             /* translators: %s: error message */
             __('Sure As Ship auto-booking failed: %s', 'sure-as-ship-for-woocommerce'),
             $result->get_error_message()
@@ -813,6 +821,11 @@ class SureAsShip_Order_Handler {
         if (self::is_price_changed($error) && is_string($response['error'] ?? null) && $response['error'] !== '') {
             return $response['error'];
         }
+        // Booked at the carrier but unpaid or unconfirmed: the API's own sentence says what
+        // happened and to contact support, so it is shown as-is (never "could not book").
+        if (self::is_final_conflict($error) && is_string($response['error'] ?? null) && $response['error'] !== '') {
+            return $response['error'];
+        }
         $raw = is_string($response['error'] ?? null) ? $response['error'] : '';
         $status = (int) (is_array($data) ? ($data['status'] ?? 0) : 0);
         // A billing refusal (402: a prepaid card on file, no card, a card kept for statements,
@@ -928,13 +941,18 @@ class SureAsShip_Order_Handler {
     private function build_customs(WC_Order $order, string $from_country): array {
         $settings = get_option('woocommerce_sureasship_settings', []);
 
+        // An order paid in another currency through WooPayments Multi-Currency is restated
+        // in the base currency at the rate it was paid at: Sure As Ship states a declaration
+        // in CAD or USD only, and refuses any other.
+        $to_base = SureAsShip_API::order_to_base_factor($order);
+
         $commodities = [];
         foreach ($this->build_order_item_list($order) as $entry) {
             /** @var WC_Order_Item_Product $item */
             $item = $entry['item'];
             // Unit value: the price paid per unit (the API falls back to the product price).
             $unit_value = (int) $item->get_quantity() > 0 ? ((float) $item->get_subtotal() / (int) $item->get_quantity()) : 0.0;
-            $commodities[] = $this->api->build_commodity($entry['data'], $entry['quantity'], $unit_value, $from_country);
+            $commodities[] = $this->api->build_commodity($entry['data'], $entry['quantity'], SureAsShip_API::to_base_amount($unit_value, $to_base ?? 1.0), $from_country);
         }
 
         $customs_data = [];
@@ -948,10 +966,10 @@ class SureAsShip_Order_Handler {
             $customs_data['customs_attestation'] = true;
         }
 
-        // Commodity values are in the order's currency; say so, or the API reads them
-        // as the account's billing currency.
+        // Say which currency the commodity values are in (the base currency once restated,
+        // else the order's), or the API reads them as the account's billing currency.
         $customs = [
-            'currency' => strtoupper((string) ($order->get_currency() ?: get_woocommerce_currency())),
+            'currency' => $to_base !== null ? SureAsShip_API::base_currency() : strtoupper((string) $order->get_currency()),
         ];
         $export_declaration = (string) $order->get_meta(self::EXPORT_DECLARATION_META);
         if ($export_declaration !== '') {
@@ -1417,6 +1435,34 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * Whether the API refused with a final 409 (FINAL_CONFLICT_CODES): booked at the carrier,
+     * not paid or not confirmed, and only Sure As Ship support can settle it.
+     */
+    public static function is_final_conflict(WP_Error $error): bool {
+        $data = $error->get_error_data();
+        return is_array($data) && (int) ($data['status'] ?? 0) === 409
+            && in_array((string) ($data['code'] ?? ''), self::FINAL_CONFLICT_CODES, true);
+    }
+
+    /**
+     * The order note for a final 409: the API's sentence as-is (the label is booked, so never
+     * "booking failed"), and the Sure As Ship shipment number, for support, when it gave one.
+     */
+    public static function final_conflict_note(WP_Error $error): string {
+        $data = $error->get_error_data();
+        $response = is_array($data) && is_array($data['response'] ?? null) ? $data['response'] : [];
+        $details = is_array($response['details'] ?? null) ? $response['details'] : [];
+        $shipment_id = is_scalar($details['shipment_id'] ?? null) ? trim((string) $details['shipment_id']) : '';
+        /* translators: %s: what Sure As Ship said happened, word for word */
+        $note = sprintf(__('Sure As Ship: %s', 'sure-as-ship-for-woocommerce'), $error->get_error_message());
+        if ($shipment_id !== '') {
+            /* translators: %s: Sure As Ship shipment number */
+            $note .= ' ' . sprintf(__('Sure As Ship shipment: %s.', 'sure-as-ship-for-woocommerce'), $shipment_id);
+        }
+        return $note;
+    }
+
+    /**
      * The sentence a cancel adds about money put back on the account, in the hub's words
      * (ShipmentVoidService::creditSentence, which the web and the Shopify app show): a new
      * cancellation credit and why it is short of the charge, and account credit that had
@@ -1797,14 +1843,21 @@ class SureAsShip_Order_Handler {
     }
 
     /**
-     * A refused return in the merchant's words. A billing refusal (402, such as a prepaid
-     * card on file) gives the API's own sentence, which says what to fix and where.
+     * A refused return in the merchant's words. Every refusal (4xx) carries a sentence the
+     * API wrote for the merchant: a billing refusal (402, such as a prepaid card on file), a
+     * shipment that is not booked (422 NOT_BOOKED), a lane a test key cannot book, the
+     * new-account limit (hub 2026-10-30). A final 409 (booked, not paid or not confirmed)
+     * is shown as-is, since the return does exist.
      */
     private static function describe_return_error(WP_Error $error): WP_Error {
         $data = $error->get_error_data();
         $said = is_array($data) && is_string($data['message'] ?? null) ? $data['message'] : '';
-        if ((int) (is_array($data) ? ($data['status'] ?? 0) : 0) !== 402 || $said === '') {
+        $status = (int) (is_array($data) ? ($data['status'] ?? 0) : 0);
+        if ($said === '' || $status < 400 || $status >= 500) {
             return $error;
+        }
+        if (self::is_final_conflict($error)) {
+            return new WP_Error('return_failed', $said, $data);
         }
         /* translators: %s: the reason Sure As Ship gave */
         return new WP_Error('return_failed', sprintf(__('Sure As Ship could not create this return. %s', 'sure-as-ship-for-woocommerce'), self::as_sentence($said)), $data);

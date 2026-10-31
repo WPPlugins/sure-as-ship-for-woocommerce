@@ -472,7 +472,32 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'default' => 'no',
                 'description' => __('When enabled, each booked international shipment attests that its customs declaration is accurate, and FedEx generates and transmits the commercial invoice electronically. You remain the shipper of record and are responsible for the accuracy of customs information.', 'sure-as-ship-for-woocommerce'),
             ],
+            'customs_catalog_export' => [
+                'title' => __('Product Catalog', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'catalog_export',
+            ],
         ];
+    }
+
+    /**
+     * The Send all products to Sure As Ship panel (SureAsShip_Catalog_Export). Nothing in it is saved
+     * with the settings.
+     */
+    public function generate_catalog_export_html($key, $data) {
+        $label_id = $this->get_field_key($key) . '_label';
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($label_id); ?>"><?php echo esc_html((string) ($data['title'] ?? '')); ?></span></th>
+            <td class="forminp"><?php echo SureAsShip_Catalog_Export::panel_html($label_id); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in panel_html(). ?></td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /** The panel has no value to save. */
+    public function validate_catalog_export_field($key, $value) {
+        return '';
     }
 
     /**
@@ -1295,9 +1320,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 return;
             }
 
-            // Network failures and server errors mean "unreachable": fallback. Any
-            // other 4xx means this cart or destination cannot be shipped: no rate at all.
-            if ($rates->get_error_code() !== 'no_items' && ($status === 0 || $status >= 500)) {
+            // Network failures, server errors and a rate limit (429) mean "unreachable for
+            // now": fallback, held for the minute. Any other 4xx means this cart or
+            // destination cannot be shipped: no rate at all.
+            if ($rates->get_error_code() !== 'no_items' && SureAsShip_API::is_temporary_failure($status)) {
                 set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
                 $this->add_fallback_rate();
             }
@@ -1473,8 +1499,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
 
         // Never show an account billed in one currency as prices in another. Every
         // rate is checked, and a rate that does not say its currency is not shown:
-        // its amount could be in either.
-        $store_currency = strtoupper(get_woocommerce_currency());
+        // its amount could be in either. The check is against the store's BASE
+        // currency: the cost goes to WooCommerce in it, as every shipping method's
+        // does, and a currency switcher (WooPayments Multi-Currency) converts it for a
+        // shopper who picked another currency. Converting it here too would convert twice.
+        $store_currency = SureAsShip_API::base_currency();
         $unlabelled = 0;
         foreach ($rates as $i => $rate) {
             $rate_currency = strtoupper((string) ($rate['currency'] ?? ''));

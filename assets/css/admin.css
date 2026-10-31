@@ -176,6 +176,41 @@
     font-weight: 600;
 }
 
+/* Send all products to Sure As Ship (settings) */
+.sureasship-catalog-export {
+    max-width: 760px;
+}
+
+.sureasship-export-status:empty {
+    display: none;
+}
+
+.sureasship-export-status.error {
+    color: #721c24;
+}
+
+.sureasship-export-results h4 {
+    margin: 16px 0 6px;
+}
+
+.sureasship-export-problems {
+    margin: 8px 0 12px 1.5em;
+    list-style: disc;
+}
+
+.sureasship-export-problems > li {
+    margin-bottom: 8px;
+}
+
+.sureasship-export-problems ul {
+    margin: 4px 0 0 1.5em;
+    list-style: circle;
+}
+
+.sureasship-export-sku {
+    color: #646970;
+}
+
 /* Spinner */
 .sureasship-spinner {
     display: inline-block;

@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.16
+Stable tag: 2.0.17
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -95,6 +95,14 @@ Yes. Open the order and click "Book with Sure As Ship" to see live rates and pic
 
 Each Sure As Ship shipping method in a zone has its own Tax Status setting, like any WooCommerce shipping method.
 
+= Does it work with WooPayments Multi-Currency? =
+
+Yes. A shopper who picks another currency sees Sure As Ship rates converted from your store's currency, like your other shipping rates, and customs values are declared in your store's currency.
+
+= How do I get my products ready for customs? =
+
+Answer the customs questions on each product's Shipping tab, then choose "Send all products to Sure As Ship" under WooCommerce > Settings > Shipping > Sure As Ship (International Shipping). Every product goes to your Sure As Ship product catalog at once, and the page lists each product that still needs an answer, with a link to it. Fix those, then choose "Send these again".
+
 = I installed an earlier version from sureasship.com. How do I switch? =
 
 Install this plugin and activate it. It switches the old copy off automatically, and your settings, orders and shipments carry over. Then delete the old copy (it is listed as "Sure As Ship for WooCommerce" with version 1.x).
@@ -107,6 +115,14 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, quoted with prepaid US duties and taxes included.
 
 == Changelog ==
+
+= 2.0.17 =
+* New: "Send all products to Sure As Ship" in the International Shipping settings. It sends every product's customs answers (HS code, country of manufacture, CUSMA, steel and aluminum, the U.S. agency categories, part number and barcode) to your Sure As Ship product catalog at once, so a CUSMA claim on Canada Post parcels to the U.S. can be set up before a product's first parcel. The page then lists each product that still needs an answer, in Sure As Ship's own words, with a link to edit it, and "Send these again" sends just those. Only each product's own answers are sent, not the store-wide defaults
+* Fix: Shoppers who pick another currency with WooPayments Multi-Currency now see Sure As Ship rates, converted from your store's currency like your other shipping rates. Before, they saw none, even for a local address, and the store showed a false currency-mismatch notice
+* Fix: For those orders, customs values are declared in your store's currency, at the exchange rate WooPayments recorded on the order, so cross-border bookings are no longer refused for their currency
+* Fix: A booking Sure As Ship says is booked at the carrier but not paid or not confirmed is no longer retried by auto-booking. The order note gives Sure As Ship's own words, which say to contact support, and the shipment number when there is one
+* Fix: A refused return label or return QR code says why in Sure As Ship's own words, without "API error" in front
+* Fix: When Sure As Ship is briefly too busy to answer (too many requests in a minute), checkout shows your fallback rate instead of no Sure As Ship option, and auto-booking tries again a few minutes later instead of giving up
 
 = 2.0.16 =
 * New: From November 4, 2026, Sure As Ship prepays EU duties and VAT on Canada Post parcels to Austria, Belgium, Cyprus, Denmark, Estonia, Finland, France, Germany, Italy, Luxembourg, Malta, the Netherlands, Portugal, Slovakia, Spain and Sweden. Those rates read "(includes EU duties & VAT)" at checkout, and U.S. rates still read "(includes US duties & taxes)"
@@ -241,6 +257,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.17 =
+Sends all your products' customs answers to Sure As Ship at once and lists what each still needs, and shows rates to shoppers who pick another currency with WooPayments Multi-Currency.
 
 = 2.0.16 =
 Ready for EU shipments: prepaid EU duties and VAT on Canada Post parcels from November 4, 2026, and the part number and barcode EU customs asks for.

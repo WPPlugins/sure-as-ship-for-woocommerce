@@ -94,6 +94,10 @@ final class SureAsShip_WooCommerce {
         // Register shipping method
         add_filter('woocommerce_shipping_methods', [$this, 'register_shipping_method']);
 
+        // Prepaid duty as its own untaxed line beside shipping, kept on the order.
+        add_action('woocommerce_cart_calculate_fees', ['SureAsShip_Shipping_Method', 'add_duty_fees']);
+        add_action('woocommerce_checkout_create_order_fee_item', ['SureAsShip_Shipping_Method', 'tag_duty_fee_item'], 10, 4);
+
         // Admin hooks
         if (is_admin()) {
             add_action('admin_enqueue_scripts', [$this, 'admin_scripts']);

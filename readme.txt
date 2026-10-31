@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.17
+Stable tag: 2.0.18
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -93,7 +93,7 @@ Yes. Open the order and click "Book with Sure As Ship" to see live rates and pic
 
 = Is shipping taxed? =
 
-Each Sure As Ship shipping method in a zone has its own Tax Status setting, like any WooCommerce shipping method.
+Each Sure As Ship shipping method in a zone has its own Tax Status setting, like any WooCommerce shipping method. Prepaid duties are never taxed as shipping: they are their own line beside it, such as "US duties & taxes".
 
 = Does it work with WooPayments Multi-Currency? =
 
@@ -112,9 +112,13 @@ Install this plugin and activate it. It switches the old copy off automatically,
 1. Live carrier rates in the block checkout.
 2. Settings: API key, ship-from locations, carriers and pricing.
 3. A booked shipment on the order screen, with its price breakdown, label and return options.
-4. Shipping to the United States, quoted with prepaid US duties and taxes included.
+4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.18 =
+* New: Prepaid duties are their own line at checkout and on the order, beside shipping ("US duties & taxes", or "EU duties & VAT" on Canada Post parcels to the EU). A store that charges tax on shipping no longer taxes the duties. The line follows the shipping option and the address the shopper picks, and is converted for shoppers who pick another currency with WooPayments Multi-Currency. Each option says the duty is added, for example "(+ US duties & taxes)", and options are still listed by what the shopper pays in all. Your markup and handling fee still apply to shipping only
+* Changed: UPS Standard's customs brokerage stays in its shipping price, as the faster UPS services include it in theirs, so UPS options compare like for like
 
 = 2.0.17 =
 * New: "Send all products to Sure As Ship" in the International Shipping settings. It sends every product's customs answers (HS code, country of manufacture, CUSMA, steel and aluminum, the U.S. agency categories, part number and barcode) to your Sure As Ship product catalog at once, so a CUSMA claim on Canada Post parcels to the U.S. can be set up before a product's first parcel. The page then lists each product that still needs an answer, in Sure As Ship's own words, with a link to edit it, and "Send these again" sends just those. Only each product's own answers are sent, not the store-wide defaults
@@ -257,6 +261,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.18 =
+Prepaid duties are now their own line at checkout, beside shipping, and are no longer taxed as shipping.
 
 = 2.0.17 =
 Sends all your products' customs answers to Sure As Ship at once and lists what each still needs, and shows rates to shoppers who pick another currency with WooPayments Multi-Currency.

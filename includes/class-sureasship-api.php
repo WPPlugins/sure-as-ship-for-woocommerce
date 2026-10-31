@@ -359,6 +359,32 @@ class SureAsShip_API {
     }
 
     /**
+     * The parts of a rate's included duty, in cents: duties_cents, taxes_cents, fees_cents
+     * and brokerage_cents (UPS Standard's customs brokerage, which the faster services
+     * already carry in their price). Null when the API sent none, or when a part is not a
+     * whole number of cents or the four do not add up to duty_cents: the whole duty is
+     * then treated as duty.
+     *
+     * @param array $rate One rate as POST /rates answers it
+     * @return array<string, int>|null
+     */
+    public static function duty_breakdown(array $rate): ?array {
+        $parts = $rate['duty_breakdown'] ?? null;
+        if (!is_array($parts)) {
+            return null;
+        }
+        $breakdown = [];
+        foreach (['duties_cents', 'taxes_cents', 'fees_cents', 'brokerage_cents'] as $key) {
+            $cents = $parts[$key] ?? null;
+            if (!is_int($cents) || $cents < 0) {
+                return null;
+            }
+            $breakdown[$key] = $cents;
+        }
+        return array_sum($breakdown) === (int) ($rate['duty_cents'] ?? -1) ? $breakdown : null;
+    }
+
+    /**
      * The store's base currency (WooCommerce > Settings > General): what product prices and
      * every shipping method's cost are entered in. A currency switcher such as WooPayments
      * Multi-Currency changes get_woocommerce_currency() for a shopper who picks another
@@ -661,6 +687,10 @@ class SureAsShip_API {
                 // & VAT (prepaid)" (Canada Post to the EU, from 2026-11-04). '' from older APIs,
                 // which only ever prepaid U.S. duty.
                 'duty_label' => is_string($rate['duty_label'] ?? null) ? trim($rate['duty_label']) : '',
+                // What an included duty is made of, in cents (duties, taxes, fees and the
+                // carrier's brokerage), or null: none included, an older API, or parts that
+                // do not add up to duty_cents. Checkout keeps the brokerage with shipping.
+                'duty_breakdown' => self::duty_breakdown($rate),
                 // Billing currency of the account. Older API versions omit it; the
                 // shipping method treats a missing currency as "unknown", not CAD.
                 'currency' => isset($rate['currency']) ? strtoupper((string) $rate['currency']) : '',

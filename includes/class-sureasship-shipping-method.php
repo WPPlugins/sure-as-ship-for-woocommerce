@@ -54,6 +54,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     /** Days the U.S. duty notice shows after the last such quote (the Shopify app's 14). */
     public const US_DDP_NOTICE_DAYS = 14;
 
+    /** Cart fee id prefix of the prepaid duty line (add_duty_fees). */
+    public const DUTY_FEE_ID_PREFIX = 'sureasship-duty-';
+
+    /** Hidden meta on the order's duty line: ['base_amount' => float, 'base_currency' => string]. */
+    public const DUTY_FEE_META_KEY = '_sureasship_duty';
+
     /**
      * API error codes that refuse the account, not the cart.
      */
@@ -1438,6 +1444,129 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
+     * The part of a rate's included duty that goes on the checkout's duty line, in the
+     * base currency: the duties, taxes and fees. UPS Standard's customs brokerage stays
+     * with shipping, as the faster UPS services carry it in their price, so UPS options
+     * compare like for like. Without a breakdown (an older API, or a rate cached before
+     * it) the whole duty goes on the line. 0 when no duty is included.
+     *
+     * @param array $rate A rate as SureAsShip_API::get_rates() returns it
+     */
+    public static function duty_line_amount(array $rate, int $decimals): float {
+        $duty = (float) ($rate['duty'] ?? 0);
+        if (($rate['duty_status'] ?? '') !== 'included' || $duty <= 0) {
+            return 0.0;
+        }
+        $parts = $rate['duty_breakdown'] ?? null;
+        if (is_array($parts)) {
+            $duty = ((int) $parts['duties_cents'] + (int) $parts['taxes_cents'] + (int) $parts['fees_cents']) / 100;
+        }
+        return max(0.0, round($duty, $decimals));
+    }
+
+    /**
+     * The duty line's name: "US duties & taxes", or "EU duties & VAT" for a Canada Post
+     * parcel to an EU country whose duty is prepaid. Follows the API's duty_label without
+     * its "(prepaid)"; a rate without one can only be U.S. duty, and a label this version
+     * does not know is shown in the API's own words.
+     *
+     * @param array $rate A rate as SureAsShip_API::get_rates() returns it
+     */
+    public static function duty_line_name(array $rate): string {
+        $label = trim((string) ($rate['duty_label'] ?? ''));
+        if ($label === '' || $label === 'US duties & taxes (prepaid)') {
+            return __('US duties & taxes', 'sure-as-ship-for-woocommerce');
+        }
+        if ($label === 'EU duties & VAT (prepaid)') {
+            return __('EU duties & VAT', 'sure-as-ship-for-woocommerce');
+        }
+        $name = trim((string) preg_replace('/\s*\(prepaid\)$/i', '', $label));
+        return $name !== '' ? $name : $label;
+    }
+
+    /**
+     * woocommerce_cart_calculate_fees: the prepaid duty of each chosen Sure As Ship option,
+     * as its own untaxed line beside shipping, so a store that taxes shipping does not tax
+     * the duty. WooCommerce works out shipping before fees, so the line follows the option
+     * and the address the shopper has now, and goes when they pick one without duty. It is
+     * shown in the shopper's currency: WooPayments Multi-Currency converts shipping rates
+     * but not fees, so the line is converted here at the shopper's exchange rate, to the
+     * cent, without the price rounding WooPayments may add to shipping (a pass-through is
+     * never rounded up).
+     *
+     * @param WC_Cart $cart
+     */
+    public static function add_duty_fees($cart): void {
+        if (!$cart instanceof WC_Cart || !$cart->needs_shipping()) {
+            return;
+        }
+        $lines = [];
+        foreach ((array) $cart->get_shipping_methods() as $rate) {
+            if (!$rate instanceof WC_Shipping_Rate || $rate->get_method_id() !== 'sureasship') {
+                continue;
+            }
+            $data = $rate->get_meta_data()[self::RATE_META_KEY] ?? null;
+            $amount = is_array($data) ? (float) ($data['duty_line'] ?? 0) : 0.0;
+            $name = is_array($data) ? trim((string) ($data['duty_line_name'] ?? '')) : '';
+            if ($amount <= 0 || $name === '') {
+                continue;
+            }
+            $shown = self::duty_line_shown($amount, $rate, (float) ($data['shipping_cost'] ?? 0));
+            if ($shown === null) {
+                continue;
+            }
+            $lines[$name]['shown'] = ($lines[$name]['shown'] ?? 0) + $shown;
+            $lines[$name]['base'] = ($lines[$name]['base'] ?? 0) + $amount;
+        }
+        foreach ($lines as $name => $line) {
+            $cart->fees_api()->add_fee([
+                'id' => self::DUTY_FEE_ID_PREFIX . sanitize_title($name),
+                'name' => $name,
+                'amount' => $line['shown'],
+                'taxable' => false,
+                'tax_class' => '',
+                // Kept on the order's fee line (tag_duty_fee_item) for the merchant's books.
+                'sureasship_duty' => ['base_amount' => round($line['base'], 2), 'base_currency' => SureAsShip_API::base_currency()],
+            ]);
+        }
+    }
+
+    /**
+     * A duty line's amount in the currency the shopper sees: as it is in the base currency,
+     * at WooPayments Multi-Currency's rate for the shopper's currency, or, for a switcher
+     * whose rate is not known here, at the rate it converted this option's shipping cost.
+     * Null when it cannot be converted.
+     */
+    private static function duty_line_shown(float $amount, WC_Shipping_Rate $rate, float $shipping_cost): ?float {
+        $to_base = SureAsShip_API::shopper_to_base_factor();
+        if ($to_base === 1.0) {
+            return $amount;
+        }
+        if ($to_base !== null && $to_base > 0) {
+            return round($amount / $to_base, wc_get_price_decimals());
+        }
+        if ($shipping_cost > 0) {
+            return round($amount * (float) $rate->get_cost() / $shipping_cost, wc_get_price_decimals());
+        }
+        return null;
+    }
+
+    /**
+     * woocommerce_checkout_create_order_fee_item: the order's duty line keeps what it was
+     * in the base currency (hidden meta), beside the amount the shopper paid.
+     *
+     * @param WC_Order_Item_Fee $item
+     * @param string            $fee_key
+     * @param object            $fee
+     */
+    public static function tag_duty_fee_item($item, $fee_key, $fee, $order = null): void {
+        if (strpos((string) $fee_key, self::DUTY_FEE_ID_PREFIX) !== 0 || !is_object($fee) || empty($fee->sureasship_duty)) {
+            return;
+        }
+        $item->add_meta_data(self::DUTY_FEE_META_KEY, (array) $fee->sureasship_duty, true);
+    }
+
+    /**
      * True for a rate whose U.S. duty cannot be prepaid: an item falls under a U.S.
      * anti-dumping or countervailing duty order, or an import quota. POST /shipments
      * refuses it with US_DDP_UNAVAILABLE, so it is never offered. Takes a rate as the
@@ -1549,7 +1678,16 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             });
         }
 
-        // Price each rate as the customer will see it, then sort and filter on that.
+        // A prepaid duty goes on its own untaxed line beside shipping (add_duty_fees), in
+        // the currency the shopper sees. When another currency switcher shows a currency
+        // whose rate is not known here, the line could not be converted: the duty then
+        // stays inside the shipping price, which the switcher converts, as before 2.0.18.
+        $own_duty_line = SureAsShip_API::shopper_to_base_factor() !== null;
+        $decimals = wc_get_price_decimals();
+
+        // Price each rate as the customer will see it, then sort and filter on that. The
+        // all-in price (shipping and duty) is what is compared, so a cheaper-looking
+        // shipping price with a larger duty never sorts ahead of a cheaper option.
         foreach ($rates as &$rate) {
             // Pre-tax: WooCommerce taxes the shipping line itself (calc_tax below).
             $base = $pass_savings
@@ -1560,7 +1698,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             // duty is a pass-through, not shipping: it is added after the markup.
             $duty = (float) ($rate['duty'] ?? 0);
             $cost = ((float) $base - $duty) * (1 + $handling_percent / 100) + $handling_fee + $duty;
-            $rate['display_cost'] = round($cost, wc_get_price_decimals());
+            $rate['display_cost'] = round($cost, $decimals);
+            $rate['duty_line'] = $own_duty_line ? self::duty_line_amount($rate, $decimals) : 0.0;
         }
         unset($rate);
 
@@ -1586,9 +1725,19 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             if ($show_carrier) {
                 $label = $rate['courier_name'] . ' - ' . $label;
             }
-            $duty_words = self::duty_included_text($rate);
-            if ($duty_words !== '') {
-                $label .= ' ' . $duty_words;
+            // The duty on its own line: the option's price is shipping only, and its label
+            // says the duty is added. Otherwise the price includes it and the label says so.
+            $duty_line = (float) $rate['duty_line'];
+            $duty_name = $duty_line > 0 ? self::duty_line_name($rate) : '';
+            $shipping_cost = round($rate['display_cost'] - $duty_line, $decimals);
+            if ($duty_line > 0) {
+                /* translators: %s: the duty line's name, e.g. "US duties & taxes" */
+                $label .= ' ' . sprintf(__('(+ %s)', 'sure-as-ship-for-woocommerce'), $duty_name);
+            } elseif (!$own_duty_line) {
+                $duty_words = self::duty_included_text($rate);
+                if ($duty_words !== '') {
+                    $label .= ' ' . $duty_words;
+                }
             }
             if ($show_delivery) {
                 $delivery_label = self::delivery_estimate_label($rate);
@@ -1600,7 +1749,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $this->add_rate([
                 'id' => $this->get_rate_id(strtolower($rate['courier_code'] . '_' . $rate['service_code'])),
                 'label' => $label,
-                'cost' => $rate['display_cost'],
+                'cost' => $shipping_cost,
                 'calc_tax' => 'per_order',
                 'meta_data' => [
                     self::RATE_META_KEY => [
@@ -1611,6 +1760,15 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                         'price' => $rate['price'],
                         'price_before_tax' => $rate['price_before_tax'] ?? $rate['price'],
                         'duty' => $rate['duty'] ?? 0,
+                        'duty_status' => $rate['duty_status'] ?? '',
+                        'duty_label' => $rate['duty_label'] ?? '',
+                        'duty_breakdown' => $rate['duty_breakdown'] ?? null,
+                        // The duty line add_duty_fees adds for this option, in the base
+                        // currency, and the shipping cost it was split from (before any
+                        // currency switcher converted it).
+                        'duty_line' => $duty_line,
+                        'duty_line_name' => $duty_name,
+                        'shipping_cost' => $shipping_cost,
                         'currency' => $rate['currency'] ?? '',
                         'breakdown' => $rate['breakdown'] ?? null,
                     ],

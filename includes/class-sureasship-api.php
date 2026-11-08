@@ -31,6 +31,13 @@ class SureAsShip_API {
     public const PART_NUMBER_MAX = 64;
 
     /**
+     * The API's code for a shipment booked with the other kind of key: a test key reading or
+     * changing a live shipment, or a live key a test one (403). Its sentence says which key
+     * booked it and what to do, so it is always shown as is (Jeff, 2026-10-31).
+     */
+    public const ENVIRONMENT_MISMATCH = 'ENVIRONMENT_MISMATCH';
+
+    /**
      * API base URL (E-Commerce API)
      */
     private $api_url;
@@ -204,17 +211,17 @@ class SureAsShip_API {
 
         // Handle errors
         if ($status_code >= 400) {
-            $error = is_array($decoded) ? ($decoded['error'] ?? null) : null;
-            $error_message = is_array($error) ? ($error['message'] ?? null) : $error;
-            $error_message = $error_message ?? (is_array($decoded) ? ($decoded['message'] ?? null) : null) ?? __('Unknown API error', 'sure-as-ship-for-woocommerce');
-            $error_code = (is_array($error) ? ($error['code'] ?? null) : null) ?? (is_array($decoded) ? ($decoded['code'] ?? null) : null) ?? 'API_ERROR';
+            [$error_message, $error_code] = self::error_parts($decoded);
+            $error_message = $error_message ?? __('Unknown API error', 'sure-as-ship-for-woocommerce');
 
             return new WP_Error(
                 'api_error',
-                /* translators: 1: HTTP status code, 2: error message from the Sure As Ship API */
-                sprintf(__('Sure As Ship API error (%1$d): %2$s', 'sure-as-ship-for-woocommerce'), $status_code, (string) $error_message),
+                $error_code === self::ENVIRONMENT_MISMATCH
+                    ? $error_message
+                    /* translators: 1: HTTP status code, 2: error message from the Sure As Ship API */
+                    : sprintf(__('Sure As Ship API error (%1$d): %2$s', 'sure-as-ship-for-woocommerce'), $status_code, $error_message),
                 // 'message' is the API's own words, without our prefix, for text shown to the merchant as-is.
-                ['status' => $status_code, 'response' => $decoded, 'code' => $error_code, 'message' => (string) $error_message]
+                ['status' => $status_code, 'response' => $decoded, 'code' => $error_code, 'message' => $error_message]
             );
         }
 
@@ -263,6 +270,12 @@ class SureAsShip_API {
 
         $status = wp_remote_retrieve_response_code($response);
         if ($status !== 200) {
+            // A refusal is JSON. A shipment booked with the other kind of key says so in words
+            // the merchant can act on; anything else keeps the status.
+            [$said, $code] = self::error_parts(json_decode((string) wp_remote_retrieve_body($response), true));
+            if ($code === self::ENVIRONMENT_MISMATCH && $said !== null && $said !== '') {
+                return new WP_Error('api_error', $said, ['status' => $status, 'code' => $code, 'message' => $said]);
+            }
             return new WP_Error(
                 'download_failed',
                 /* translators: %d: HTTP status code */
@@ -274,6 +287,33 @@ class SureAsShip_API {
             'body' => (string) wp_remote_retrieve_body($response),
             'content_type' => (string) wp_remote_retrieve_header($response, 'content-type'),
         ];
+    }
+
+    /**
+     * The words and code of an API refusal: {"error": "...", "code": "..."}, or the older
+     * {"error": {"message": "...", "code": "..."}}, or a bare "message".
+     *
+     * @param mixed $decoded The decoded JSON body
+     * @return array{0: ?string, 1: string} The message (null when there is none) and the code
+     */
+    private static function error_parts($decoded): array {
+        $error = is_array($decoded) ? ($decoded['error'] ?? null) : null;
+        $message = is_array($error) ? ($error['message'] ?? null) : $error;
+        $message = $message ?? (is_array($decoded) ? ($decoded['message'] ?? null) : null);
+        $code = (is_array($error) ? ($error['code'] ?? null) : null) ?? (is_array($decoded) ? ($decoded['code'] ?? null) : null) ?? 'API_ERROR';
+        return [is_scalar($message) ? (string) $message : null, is_scalar($code) ? (string) $code : 'API_ERROR'];
+    }
+
+    /**
+     * The API's sentence when it refused a shipment booked with the other kind of key
+     * (ENVIRONMENT_MISMATCH), for showing as is; '' for any other error.
+     */
+    public static function environment_mismatch_message(WP_Error $error): string {
+        $data = $error->get_error_data();
+        if (!is_array($data) || ($data['code'] ?? '') !== self::ENVIRONMENT_MISMATCH) {
+            return '';
+        }
+        return trim(is_string($data['message'] ?? null) ? $data['message'] : '');
     }
 
     /**
@@ -360,10 +400,11 @@ class SureAsShip_API {
 
     /**
      * The parts of a rate's included duty, in cents: duties_cents, taxes_cents, fees_cents
-     * and brokerage_cents (UPS Standard's customs brokerage, which the faster services
-     * already carry in their price). Null when the API sent none, or when a part is not a
-     * whole number of cents or the four do not add up to duty_cents: the whole duty is
-     * then treated as duty.
+     * and brokerage_cents (the carrier's own customs entry charge: UPS Standard's customs
+     * brokerage or FedEx Ground's clearance entry fee, which the faster UPS and FedEx
+     * services already carry in their price). Null when the API sent none, or when a part
+     * is not a whole number of cents or the four do not add up to duty_cents: the whole
+     * duty is then treated as duty.
      *
      * @param array $rate One rate as POST /rates answers it
      * @return array<string, int>|null

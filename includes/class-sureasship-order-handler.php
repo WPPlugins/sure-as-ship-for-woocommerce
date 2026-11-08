@@ -19,10 +19,12 @@ class SureAsShip_Order_Handler {
     /**
      * 409 refusals that are final (hub RefusalStatus, 2026-10-30): the label exists at the
      * carrier but is unpaid or unconfirmed, and asking again with the same reference only
-     * gets the same answer. Support settles them, so they are never retried. Another 409
+     * gets the same answer. Support settles them, so they are never retried. LABEL_UNCERTAIN
+     * (hub UncertainLabelHold, 2026-11-03): the carrier did not answer, so a label may exist,
+     * and the order is held until Sure As Ship has checked with the carrier. Another 409
      * (CREATE_IN_PROGRESS, RETURN_IN_PROGRESS) is a request still running, and is retried.
      */
-    private const FINAL_CONFLICT_CODES = ['PAYMENT_INCOMPLETE', 'PAYMENT_INDETERMINATE', 'CREATE_INCOMPLETE'];
+    private const FINAL_CONFLICT_CODES = ['PAYMENT_INCOMPLETE', 'PAYMENT_INDETERMINATE', 'CREATE_INCOMPLETE', 'LABEL_UNCERTAIN'];
 
     /** The money fields of the API's void answer that the cancel sentence reads. */
     private const VOID_CREDIT_FIELDS = [
@@ -155,7 +157,11 @@ class SureAsShip_Order_Handler {
      * 123456789012), and a lookup by number answered with a voided shipment's
      * "Cancelled" for the booking that replaced it (cleanroom, 2026-09-28).
      *
-     * @return array{key: string, label: string, tracked: bool, events: array<int, array{description: string, location: string, timestamp: string}>, error: string}
+     * The same answer carries what to do with a cross-border shipment's commercial invoice
+     * (customs_documents_note) and any CUSMA claim the invoice made (cusma_claim.message),
+     * both in the hub's words; '' when there is nothing to say.
+     *
+     * @return array{key: string, label: string, tracked: bool, events: array<int, array{description: string, location: string, timestamp: string}>, error: string, customs_note: string, cusma_message: string}
      */
     public function get_tracking_view(array $shipment): array {
         $cache_key = $this->tracking_cache_key($shipment);
@@ -194,8 +200,12 @@ class SureAsShip_Order_Handler {
         }
 
         $tracking = $response['tracking'] ?? null;
-        if (is_array($tracking)) {
+        $previous = get_transient($this->tracking_cache_key($shipment));
+        if (is_array($tracking) && is_array($previous) && ($previous['error'] ?? '') === '' && isset($previous['customs_note'])) {
             $view = self::tracking_view_from(['display_status' => $tracking['display_status'] ?? null, 'tracking_events' => $tracking['events'] ?? []], true);
+            // The refresh answer carries tracking only: the invoice note and CUSMA claim stay as last read.
+            $view['customs_note'] = (string) $previous['customs_note'];
+            $view['cusma_message'] = (string) ($previous['cusma_message'] ?? '');
             set_transient($this->tracking_cache_key($shipment), $view, self::TRACKING_CACHE_SECONDS);
         } else {
             delete_transient($this->tracking_cache_key($shipment));
@@ -241,7 +251,16 @@ class SureAsShip_Order_Handler {
             ];
         }
 
-        return ['key' => $key, 'label' => $label, 'tracked' => $tracked, 'events' => $events, 'error' => ''];
+        $cusma = is_array($body['cusma_claim'] ?? null) ? $body['cusma_claim'] : [];
+        return [
+            'key' => $key,
+            'label' => $label,
+            'tracked' => $tracked,
+            'events' => $events,
+            'error' => '',
+            'customs_note' => trim((string) ($body['customs_documents_note'] ?? '')),
+            'cusma_message' => trim((string) ($cusma['message'] ?? '')),
+        ];
     }
 
     /**
@@ -249,13 +268,18 @@ class SureAsShip_Order_Handler {
      * the order already records, and why there is nothing newer.
      */
     private static function tracking_error_view(WP_Error $error, bool $tracked): array {
+        // Booked with the other kind of key (test or live): the API's sentence says which, and
+        // to switch back, so it is shown as is.
+        $as_is = SureAsShip_API::environment_mismatch_message($error);
         return [
             'key' => 'booked',
             'label' => __('Booked', 'sure-as-ship-for-woocommerce'),
             'tracked' => $tracked,
             'events' => [],
             /* translators: %s: error message */
-            'error' => sprintf(__('Tracking could not be loaded: %s', 'sure-as-ship-for-woocommerce'), $error->get_error_message()),
+            'error' => $as_is !== '' ? $as_is : sprintf(__('Tracking could not be loaded: %s', 'sure-as-ship-for-woocommerce'), $error->get_error_message()),
+            'customs_note' => '',
+            'cusma_message' => '',
         ];
     }
 
@@ -334,6 +358,27 @@ class SureAsShip_Order_Handler {
             }
         }
         return $this->get_order_rate_data($order) === null;
+    }
+
+    /**
+     * A price the merchant is charged, as "pre-tax + tax" ("$79.39 + $3.83 tax") when it
+     * carries tax, else the whole price. The checkout quoted the shopper the price before
+     * tax (the store adds its own tax), so this shows the same figure beside the tax that
+     * makes up the charge (Jeff 2026-11-03, "We need consistent pricing"; the Shopify app's
+     * Book dialog reads the same, hub bbd302d37). The tax is the API's own tax_cents, never
+     * what is left over: on a line with prepaid duty the charge also carries the card
+     * processing fee on the duty, which is not tax.
+     */
+    public static function price_with_tax_text(int $price_cents, int $tax_cents, string $currency): string {
+        if ($tax_cents <= 0 || $tax_cents >= $price_cents) {
+            return SureAsShip_API::format_money_text($price_cents, $currency);
+        }
+        return sprintf(
+            /* translators: 1: price before tax, 2: tax. Example: "$79.39 + $3.83 tax" */
+            __('%1$s + %2$s tax', 'sure-as-ship-for-woocommerce'),
+            SureAsShip_API::format_money_text($price_cents - $tax_cents, $currency),
+            SureAsShip_API::format_money_text($tax_cents, $currency)
+        );
     }
 
     /**
@@ -852,9 +897,12 @@ class SureAsShip_Order_Handler {
         );
         $text = self::as_sentence($text);
 
-        if ($code === 'HS_CODE_REQUIRED') {
+        if ($code === 'HS_CODE_REQUIRED' || $code === 'HS_CODE_INVALID') {
             // The API's "default HS code in your Sure As Ship settings" could mean the website's
             // Company settings; in WooCommerce, the plugin's default is the one sent on every line.
+            // A code no carrier takes (HS_CODE_INVALID: not 6, 8 or 10 digits) is fixed in the
+            // same two places. Its field is commodities.N.harmonized_code, which must not read as
+            // the product-name advice below.
             /* translators: %s: the reason Sure As Ship gave */
             $format = __('Sure As Ship could not book this shipment. %s In WooCommerce, the HS code is "Harmonized Code (HS)" on each product\'s Shipping tab, and the default is "Default Harmonized Code (HS)" in WooCommerce > Settings > Shipping > Sure As Ship.', 'sure-as-ship-for-woocommerce');
         } elseif ($code === 'EU_PRODUCT_IDS_REQUIRED') {
@@ -1073,6 +1121,13 @@ class SureAsShip_Order_Handler {
         if (isset($response['price_cents'])) {
             $order->update_meta_data('_sureasship_charged_cents', (string) (int) $response['price_cents']);
             $order->update_meta_data('_sureasship_charged_currency', $charged_currency);
+            // The GST/HST inside that charge (hub 0648ee539), so the order screen can show it as
+            // "pre-tax + tax". An API without it leaves none, never an earlier booking's.
+            if (is_numeric($response['tax_cents'] ?? null)) {
+                $order->update_meta_data('_sureasship_charged_tax_cents', (string) max(0, (int) $response['tax_cents']));
+            } else {
+                $order->delete_meta_data('_sureasship_charged_tax_cents');
+            }
         }
         $credit_payment = self::credit_payment_from_response($response);
         if ($credit_payment !== null) {
@@ -1179,6 +1234,15 @@ class SureAsShip_Order_Handler {
 
         foreach ($warnings as $warning) {
             $order->add_order_note($warning);
+        }
+
+        // What to do with the commercial invoice (hub CustomsInvoiceGuidance), as the hub words
+        // it: FedEx without customs attestation needs paper, and when the booking claimed CUSMA
+        // that paper is the invoice FedEx generated, which carries the claim. Null when there
+        // is nothing to say (domestic, Canada Post, Purolator).
+        $customs_note = trim((string) ($response['customs_documents_note'] ?? ''));
+        if ($customs_note !== '') {
+            $order->add_order_note($customs_note);
         }
 
         return [
@@ -1378,7 +1442,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_tax_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {
@@ -1436,7 +1500,7 @@ class SureAsShip_Order_Handler {
 
     /**
      * Whether the API refused with a final 409 (FINAL_CONFLICT_CODES): booked at the carrier,
-     * not paid or not confirmed, and only Sure As Ship support can settle it.
+     * not paid or not confirmed, or maybe booked, and only Sure As Ship can settle it.
      */
     public static function is_final_conflict(WP_Error $error): bool {
         $data = $error->get_error_data();
@@ -1614,6 +1678,8 @@ class SureAsShip_Order_Handler {
             $carrier_code = strtolower((string) ($rate['carrier'] ?? 'canadapost'));
             $price_cents = (int) ($rate['price_cents'] ?? 0);
             $price = $price_cents / 100;
+            // The tax in that price, as the API states it (0 from older APIs).
+            $tax_cents = is_numeric($rate['tax_cents'] ?? null) ? max(0, (int) $rate['tax_cents']) : 0;
             // What the merchant pays, in the account's billing currency — which can
             // differ from the store's (this screen has no checkout currency guard).
             $currency = strtoupper((string) ($rate['currency'] ?? ''));
@@ -1626,7 +1692,7 @@ class SureAsShip_Order_Handler {
                 'price' => $price,
                 // Plain text: the admin script inserts it with .text(), never as HTML.
                 'currency' => $currency,
-                'price_text' => SureAsShip_API::format_money_text($price_cents, $currency),
+                'price_text' => self::price_with_tax_text($price_cents, $tax_cents, $currency),
                 'delivery_text' => SureAsShip_Shipping_Method::delivery_estimate_label($rate),
                 // What auto-book and the dialog's preselection read.
                 'price_cents' => $price_cents,
@@ -1847,7 +1913,8 @@ class SureAsShip_Order_Handler {
      * API wrote for the merchant: a billing refusal (402, such as a prepaid card on file), a
      * shipment that is not booked (422 NOT_BOOKED), a lane a test key cannot book, the
      * new-account limit (hub 2026-10-30). A final 409 (booked, not paid or not confirmed)
-     * is shown as-is, since the return does exist.
+     * is shown as-is, since the return does exist, and so is a shipment booked with the
+     * other kind of key (ENVIRONMENT_MISMATCH), whose sentence says which key to use.
      */
     private static function describe_return_error(WP_Error $error): WP_Error {
         $data = $error->get_error_data();
@@ -1856,7 +1923,7 @@ class SureAsShip_Order_Handler {
         if ($said === '' || $status < 400 || $status >= 500) {
             return $error;
         }
-        if (self::is_final_conflict($error)) {
+        if (self::is_final_conflict($error) || SureAsShip_API::environment_mismatch_message($error) !== '') {
             return new WP_Error('return_failed', $said, $data);
         }
         /* translators: %s: the reason Sure As Ship gave */

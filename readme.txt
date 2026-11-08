@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.18
+Stable tag: 2.0.19
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -95,6 +95,10 @@ Yes. Open the order and click "Book with Sure As Ship" to see live rates and pic
 
 Each Sure As Ship shipping method in a zone has its own Tax Status setting, like any WooCommerce shipping method. Prepaid duties are never taxed as shipping: they are their own line beside it, such as "US duties & taxes".
 
+= Do I need to print a commercial invoice? =
+
+For a FedEx or UPS shipment that crosses the border, the order's Customs Documents box says what to do, in Sure As Ship's own words. With Automatic Customs Attestation on, FedEx receives the commercial invoice electronically. With it off, attach a paper invoice to the package; when the shipment claims CUSMA, print the one FedEx generated, listed in the same box, since it carries your CUSMA statement.
+
 = Does it work with WooPayments Multi-Currency? =
 
 Yes. A shopper who picks another currency sees Sure As Ship rates converted from your store's currency, like your other shipping rates, and customs values are declared in your store's currency.
@@ -116,9 +120,17 @@ Install this plugin and activate it. It switches the old copy off automatically,
 
 == Changelog ==
 
+= 2.0.19 =
+* New: "If duties can't be estimated at checkout" in the International Shipping settings. By default the rate is still shown and you pay the duty when the order is booked; choose "Hide rates that include duties." to leave those rates out. With Hide chosen, the fallback rate is also left out for addresses where a duty would be prepaid (the U.S., and Canada Post's EU countries)
+* New: The order screen's Customs Documents box says what to do with the commercial invoice of a cross-border shipment, in Sure As Ship's own words, and the booking adds the same words to the order notes. When a FedEx shipment to the U.S. without customs attestation claims CUSMA, it says to print the invoice FedEx generated and attach it, since that invoice carries your CUSMA statement, and it shows what the invoice claimed
+* Changed: The Book dialog and the booked shipment's cost show a price as pre-tax plus tax, for example "$22.00 + $2.86 tax", so the pre-tax part matches what the checkout quoted
+* Fix: A shipment booked with your live API key, looked at while the plugin uses a test key (or the other way round), says so in Sure As Ship's own words in the tracking box, Refresh tracking, every download, Void and Create Return
+* Fix: A booking refused for an HS code no carrier takes says where to fix the HS code in WooCommerce, instead of suggesting a new product name
+* Fix: When Sure As Ship could not confirm with the carrier whether a label was made, the order note gives Sure As Ship's own words and the shipment number, and auto-booking does not try again
+
 = 2.0.18 =
 * New: Prepaid duties are their own line at checkout and on the order, beside shipping ("US duties & taxes", or "EU duties & VAT" on Canada Post parcels to the EU). A store that charges tax on shipping no longer taxes the duties. The line follows the shipping option and the address the shopper picks, and is converted for shoppers who pick another currency with WooPayments Multi-Currency. Each option says the duty is added, for example "(+ US duties & taxes)", and options are still listed by what the shopper pays in all. Your markup and handling fee still apply to shipping only
-* Changed: UPS Standard's customs brokerage stays in its shipping price, as the faster UPS services include it in theirs, so UPS options compare like for like
+* Changed: A carrier's own customs entry charge (UPS Standard's customs brokerage, FedEx Ground's clearance entry fee) stays in its shipping price, as the faster UPS and FedEx services include it in theirs, so options compare like for like
 
 = 2.0.17 =
 * New: "Send all products to Sure As Ship" in the International Shipping settings. It sends every product's customs answers (HS code, country of manufacture, CUSMA, steel and aluminum, the U.S. agency categories, part number and barcode) to your Sure As Ship product catalog at once, so a CUSMA claim on Canada Post parcels to the U.S. can be set up before a product's first parcel. The page then lists each product that still needs an answer, in Sure As Ship's own words, with a link to edit it, and "Send these again" sends just those. Only each product's own answers are sent, not the store-wide defaults
@@ -261,6 +273,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.19 =
+Says what to do with the commercial invoice of cross-border shipments, including FedEx's CUSMA invoice, shows prices as pre-tax plus tax, and adds a setting for rates whose duties can't be estimated.
 
 = 2.0.18 =
 Prepaid duties are now their own line at checkout, beside shipping, and are no longer taxed as shipping.

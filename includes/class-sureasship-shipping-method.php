@@ -65,6 +65,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      */
     private const ACCOUNT_BLOCKED_CODES = ['ACCOUNT_SUSPENDED', 'BYOC_NOT_CONFIGURED'];
 
+    /** The EU countries whose Canada Post parcels Zonos prepays, and from when (the API's EuPostalDdp). */
+    private const EU_POSTAL_DDP_COUNTRIES = ['AT', 'BE', 'CY', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'IT', 'LU', 'MT', 'NL', 'PT', 'SE', 'SK'];
+    private const EU_POSTAL_DDP_START = '2026-11-04';
+
     /**
      * API client
      */
@@ -476,7 +480,22 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'type'  => 'checkbox',
                 'label' => __('I certify that customs information for international orders is accurate', 'sure-as-ship-for-woocommerce'),
                 'default' => 'no',
-                'description' => __('When enabled, each booked international shipment attests that its customs declaration is accurate, and FedEx generates and transmits the commercial invoice electronically. You remain the shipper of record and are responsible for the accuracy of customs information.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('When enabled, each booked international shipment attests that its customs declaration is accurate, and FedEx generates and transmits the commercial invoice electronically. You remain the shipper of record and are responsible for the accuracy of customs information.', 'sure-as-ship-for-woocommerce')
+                    // The website's attestation says the same on a UPS or FedEx line from Canada to the US (hub review.php, CusmaClaim::isLane).
+                    . ' ' . __('On a UPS or FedEx parcel from Canada to the US, if you answered Yes to CUSMA for a product, the commercial invoice will state that it qualifies under CUSMA, with you as the certifier.', 'sure-as-ship-for-woocommerce'),
+            ],
+            // The merchant's choice when a rate's prepaid duty could not be estimated (Zonos slow or
+            // down, or an item with no HS code): the hub's duty_status 'unavailable'. Offering it is
+            // the default; the duty is charged when the order is booked. The Shopify app has the
+            // same choice in the same words (hub ShopifyDutyRatePolicy, review 3 T-11, Jeff 2026-11-02).
+            'duty_unavailable_rates' => [
+                'title' => __('If duties can\'t be estimated at checkout', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'select',
+                'default' => 'show',
+                'options' => [
+                    'show' => __('Show the rate anyway. You pay the duty when the order is booked.', 'sure-as-ship-for-woocommerce'),
+                    'hide' => __('Hide rates that include duties.', 'sure-as-ship-for-woocommerce'),
+                ],
             ],
             'customs_catalog_export' => [
                 'title' => __('Product Catalog', 'sure-as-ship-for-woocommerce'),
@@ -1280,6 +1299,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
 
         // Get origin address
         $from_address = $this->get_origin_address();
+        $from_country = strtoupper((string) ($from_address['country'] ?? 'CA'));
 
         // A store with no usable ship-from address is misconfigured, not offline:
         // show nothing rather than a price that cannot be booked.
@@ -1299,7 +1319,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         // A recent outage for this same request: show the fallback without waiting
         // on the API again for every address keystroke.
         if (get_transient($cache_key . '_down')) {
-            $this->add_fallback_rate();
+            $this->add_fallback_rate($from_country, $dest_country);
             return;
         }
 
@@ -1322,7 +1342,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 $api_message = is_array($data) && is_string($data['message'] ?? null) ? $data['message'] : '';
                 update_option(self::ACCOUNT_BLOCKED_OPTION, ['code' => $api_code, 'message' => sanitize_text_field($api_message)], false);
                 set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
-                $this->add_fallback_rate();
+                $this->add_fallback_rate($from_country, $dest_country);
                 return;
             }
 
@@ -1331,7 +1351,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             // destination cannot be shipped: no rate at all.
             if ($rates->get_error_code() !== 'no_items' && SureAsShip_API::is_temporary_failure($status)) {
                 set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
-                $this->add_fallback_rate();
+                $this->add_fallback_rate($from_country, $dest_country);
             }
             return;
         }
@@ -1340,7 +1360,6 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         if (get_option(self::ACCOUNT_BLOCKED_OPTION)) {
             delete_option(self::ACCOUNT_BLOCKED_OPTION);
         }
-        $from_country = strtoupper((string) ($from_address['country'] ?? 'CA'));
         if ($dest_country === 'US' && $from_country !== 'US') {
             $this->note_hs_code_required($rates, $package);
             $this->note_us_ddp_unavailable($rates, $package);
@@ -1445,8 +1464,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
 
     /**
      * The part of a rate's included duty that goes on the checkout's duty line, in the
-     * base currency: the duties, taxes and fees. UPS Standard's customs brokerage stays
-     * with shipping, as the faster UPS services carry it in their price, so UPS options
+     * base currency: the duties, taxes and fees. The carrier's own customs entry charge
+     * (UPS Standard's customs brokerage, FedEx Ground's clearance entry fee) stays with
+     * shipping, as the faster UPS and FedEx services carry it in their price, so options
      * compare like for like. Without a breakdown (an older API, or a rate cached before
      * it) the whole duty goes on the line. 0 when no duty is included.
      *
@@ -1622,6 +1642,13 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         // A rate whose U.S. duty cannot be prepaid would sell the shopper shipping that
         // can never be booked as sold. A rate whose duty the recipient pays is still offered.
         $rates = array_filter($rates, static fn($rate) => !self::is_us_ddp_unavailable((array) $rate));
+        // "Hide rates that include duties": a rate whose prepaid duty could not be estimated is
+        // left out, so the merchant is never charged a duty the shopper did not pay. A rate
+        // whose duty the recipient pays (not_applicable), or was estimated, is still offered.
+        // Read here, not when the API answers, so a change applies to rates already cached.
+        if ($this->get_option('duty_unavailable_rates', 'show') === 'hide') {
+            $rates = array_filter($rates, static fn($rate) => (((array) $rate)['duty_status'] ?? '') !== 'unavailable');
+        }
         if (empty($rates)) {
             return;
         }
@@ -1792,10 +1819,38 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
-     * Add fallback rate
+     * Whether an order on this lane may be booked with a prepaid duty, as the API's
+     * UsDutyPricing::isPrepaidDutyLane says: from outside the US to the US, or from
+     * Canada to one of the EU countries whose Canada Post parcels Zonos prepays, from
+     * the day that starts (Toronto time). Kept here because the fallback rate shows when
+     * the API cannot be asked. A blank origin is Canada, as the API reads it.
      */
-    private function add_fallback_rate() {
+    public static function is_prepaid_duty_lane(string $from_country, string $dest_country, ?string $today = null): bool {
+        $from = strtoupper(trim($from_country)) ?: 'CA';
+        $to = strtoupper(trim($dest_country));
+        if ($to === 'US' && $from !== 'US') {
+            return true;
+        }
+        if ($from !== 'CA' || !in_array($to, self::EU_POSTAL_DDP_COUNTRIES, true)) {
+            return false;
+        }
+        $today = $today ?? (new DateTimeImmutable('now', new DateTimeZone('America/Toronto')))->format('Y-m-d');
+        return $today >= self::EU_POSTAL_DDP_START;
+    }
+
+    /**
+     * Add the merchant's fallback rate, shown when the API cannot quote.
+     *
+     * "Hide rates that include duties" leaves it out where a duty would be prepaid
+     * (Jeff 2026-11-03, "yes"): it carries no duty, yet the order is booked later with
+     * the duty charged to the merchant. The Shopify app does the same
+     * (ShopifyDutyRatePolicy::hidesFallback). A Canadian shopper still gets it.
+     */
+    private function add_fallback_rate(string $from_country, string $dest_country) {
         if ($this->get_option('fallback_enabled', 'yes') !== 'yes') {
+            return;
+        }
+        if ($this->get_option('duty_unavailable_rates', 'show') === 'hide' && self::is_prepaid_duty_lane($from_country, $dest_country)) {
             return;
         }
 

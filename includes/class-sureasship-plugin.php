@@ -1113,7 +1113,12 @@ final class SureAsShip_WooCommerce {
                         <p class="sureasship-booking-warning"><?php echo esc_html((string) $booking_warning); ?></p>
                     <?php endforeach; ?>
                     <?php if ($charged_cents !== '' && $charged_cents !== null): ?>
-                        <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo wp_kses_post(SureAsShip_API::format_money((int) $charged_cents, $account_currency)); ?></p>
+                        <?php $charged_tax = $order->get_meta('_sureasship_charged_tax_cents'); ?>
+                        <p><strong><?php esc_html_e('Shipment cost:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php
+                            // "Pre-tax + tax" when the API said the tax in the charge, as the Book dialog shows it.
+                            echo is_numeric($charged_tax)
+                                ? esc_html(SureAsShip_Order_Handler::price_with_tax_text((int) $charged_cents, (int) $charged_tax, $account_currency))
+                                : wp_kses_post(SureAsShip_API::format_money((int) $charged_cents, $account_currency)); ?></p>
                     <?php endif; ?>
                     <?php $credit_payment = $order->get_meta(SureAsShip_Order_Handler::CREDIT_PAYMENT_META); ?>
                     <?php if (is_array($credit_payment) && (int) ($credit_payment['credit_cents'] ?? 0) > 0): ?>
@@ -1198,11 +1203,22 @@ final class SureAsShip_WooCommerce {
 
                     <?php
                     // ─── Customs documents (international shipments only) ─────────
+                    // With what to do with the commercial invoice and any CUSMA claim it made, in
+                    // the hub's words (GET /shipments/{id}); shown before any document exists too,
+                    // since a FedEx booking without attestation may need the merchant's own paper.
                     $customs_docs = $handler->get_customs_documents($order);
-                    if (!empty($customs_docs)):
+                    $customs_notes = array_values(array_unique(array_filter(array_map(static fn($v) => (string) ($v['customs_note'] ?? ''), $tracking_views))));
+                    $cusma_messages = array_values(array_unique(array_filter(array_map(static fn($v) => (string) ($v['cusma_message'] ?? ''), $tracking_views))));
+                    if (!empty($customs_docs) || $customs_notes !== [] || $cusma_messages !== []):
                     ?>
                     <div class="sureasship-customs-docs">
                         <p class="sureasship-customs-docs-title"><strong><?php esc_html_e('Customs Documents', 'sure-as-ship-for-woocommerce'); ?></strong></p>
+                        <?php foreach ($customs_notes as $customs_note): ?>
+                            <p class="sureasship-customs-note"><?php echo esc_html($customs_note); ?></p>
+                        <?php endforeach; ?>
+                        <?php foreach ($cusma_messages as $cusma_message): ?>
+                            <p class="sureasship-cusma-claim"><?php echo esc_html($cusma_message); ?></p>
+                        <?php endforeach; ?>
                         <?php foreach ($customs_docs as $doc): ?>
                             <?php
                             $size_b = (int) ($doc['byte_size'] ?? 0);

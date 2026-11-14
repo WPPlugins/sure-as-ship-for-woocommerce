@@ -1734,6 +1734,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             return $a['display_cost'] <=> $b['display_cost'];
         });
 
+        // Our Canada Post line and the merchant's own carry the same service and name, so
+        // the shopper sees one option per service: the cheaper, a tie keeping the merchant's
+        // own, as the Shopify checkout does. The order keeps which one, and books it.
+        $rates = self::one_line_per_service($rates);
+
         // Apply rate display filter
         $rates = match($rate_display) {
             'cheapest' => array_slice($rates, 0, 1),
@@ -1784,6 +1789,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                         'courier_name' => $rate['courier_name'],
                         'service_code' => $rate['service_code'],
                         'service_name' => $rate['service_name'],
+                        // 'SAS', 'BYOC', or '' (an older API): booked on that line.
+                        'rate_source' => $rate['rate_source'] ?? '',
                         'price' => $rate['price'],
                         'price_before_tax' => $rate['price_before_tax'] ?? $rate['price'],
                         'duty' => $rate['duty'] ?? 0,
@@ -1802,6 +1809,25 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 ],
             ]);
         }
+    }
+
+    /**
+     * One rate per carrier and service, from rates sorted cheapest first: the first seen,
+     * except that a merchant's own line (BYOC) at the same price takes the place of ours.
+     * Order is kept. A store without its own account has one line per service anyway.
+     */
+    public static function one_line_per_service(array $rates): array {
+        $kept = [];
+        foreach ($rates as $rate) {
+            $key = strtolower((string) $rate['courier_code']) . '_' . $rate['service_code'];
+            if (!isset($kept[$key])) {
+                $kept[$key] = $rate;
+            } elseif (($rate['rate_source'] ?? '') === 'BYOC' && ($kept[$key]['rate_source'] ?? '') !== 'BYOC'
+                && (float) $rate['display_cost'] === (float) $kept[$key]['display_cost']) {
+                $kept[$key] = $rate;
+            }
+        }
+        return array_values($kept);
     }
 
     /**

@@ -147,10 +147,12 @@
                         $.each(warnings, function (i, warning) {
                             var $warning = $('<div class="sureasship-connection-warning" role="status"></div>');
                             $warning.append(document.createTextNode(warning.message + ' '));
-                            $('<a target="_blank" rel="noopener noreferrer"></a>')
-                                .attr('href', warning.url)
-                                .text(warning.link_text)
-                                .appendTo($warning);
+                            if (warning.url) {
+                                $('<a target="_blank" rel="noopener noreferrer"></a>')
+                                    .attr('href', warning.url)
+                                    .text(warning.link_text)
+                                    .appendTo($warning);
+                            }
                             $after.after($warning);
                             $after = $warning;
                         });
@@ -444,6 +446,10 @@
 
                 $('<span class="sureasship-rate-service"></span>').text(service).appendTo($label);
                 $('<span class="sureasship-rate-price"></span>').text(rate.price_text).appendTo($label);
+                // Whose account the line is on, only when our line and the merchant's own are both listed.
+                if (rate.source_text) {
+                    $('<span class="sureasship-rate-source"></span>').text(rate.source_text).appendTo($label);
+                }
 
                 $option.append($radio, $label).appendTo($ratesList);
             });
@@ -451,7 +457,7 @@
             // Open on the customer's pick, else the cheapest tracked service.
             var $preselected = $ratesList.find('input').filter(function () {
                 var rate = $(this).data('rate');
-                return !!data.selected_key && rate.courier_code + ':' + rate.service_code === data.selected_key;
+                return !!data.selected_key && rate.key === data.selected_key;
             }).first();
             if ($preselected.length) {
                 $preselected.prop('checked', true).trigger('change').trigger('focus');
@@ -496,6 +502,8 @@
                 courier_code: booked.courier_code,
                 service_code: booked.service_code,
                 service_name: booked.service_name,
+                // Our line or the merchant's own: booked on the account shown.
+                rate_source: booked.rate_source || '',
                 // Never charged above the price shown here (the API answers PRICE_CHANGED).
                 expected_price_cents: typeof booked.price_cents === 'number' ? String(booked.price_cents) : '',
                 origin_id: self.currentOriginId || ''
@@ -512,7 +520,7 @@
                     // The price went up and nothing was booked: show today's prices, on the
                     // same service, so Book accepts the new price.
                     if (response.data && response.data.code === 'PRICE_CHANGED') {
-                        self.reloadQuote(booked.courier_code + ':' + booked.service_code);
+                        self.reloadQuote(booked.key);
                     }
                 })
                 .fail(function () {

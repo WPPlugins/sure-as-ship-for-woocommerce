@@ -171,6 +171,11 @@
     line-height: 1.5;
 }
 
+/* The hub's sentences can carry a line break ("Your account is suspended.\nPlease ..."). */
+.sureasship-connection-warning {
+    white-space: pre-line;
+}
+
 .sureasship-connection-warning a {
     color: #533f03;
     font-weight: 600;
@@ -452,6 +457,18 @@
     font-weight: 600;
     color: #0073aa;
     font-size: 15px;
+}
+
+/* Whose account a line is on, on its own line under the service and price. */
+.sureasship-rate-details {
+    flex-wrap: wrap;
+}
+
+.sureasship-rate-source {
+    flex-basis: 100%;
+    font-size: 13px;
+    color: #50575e;
+    margin-top: 2px;
 }
 
 .sureasship-no-rates {

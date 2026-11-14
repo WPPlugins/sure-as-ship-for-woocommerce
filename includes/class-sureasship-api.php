@@ -38,6 +38,15 @@ class SureAsShip_API {
     public const ENVIRONMENT_MISMATCH = 'ENVIRONMENT_MISMATCH';
 
     /**
+     * Why the API withholds a label, QR code or customs document (hub ShipmentAccess::
+     * labelWithheld, review 5): a suspended or paused account (403 ACCOUNT_SUSPENDED, the
+     * website's sentence), a cancelled shipment or return (410 LABEL_VOIDED), or one booked
+     * and not paid for (409 PAYMENT_INCOMPLETE). Each sentence says what happened and what
+     * to do, so a download shows it as is, never only the HTTP status.
+     */
+    private const DOCUMENT_WITHHELD = [self::ENVIRONMENT_MISMATCH, 'ACCOUNT_SUSPENDED', 'LABEL_VOIDED', 'PAYMENT_INCOMPLETE'];
+
+    /**
      * API base URL (E-Commerce API)
      */
     private $api_url;
@@ -270,10 +279,11 @@ class SureAsShip_API {
 
         $status = wp_remote_retrieve_response_code($response);
         if ($status !== 200) {
-            // A refusal is JSON. A shipment booked with the other kind of key says so in words
-            // the merchant can act on; anything else keeps the status.
+            // A refusal is JSON. A shipment booked with the other kind of key, or a document
+            // withheld (account suspended, label voided, booking unpaid), says so in words the
+            // merchant can act on; anything else keeps the status.
             [$said, $code] = self::error_parts(json_decode((string) wp_remote_retrieve_body($response), true));
-            if ($code === self::ENVIRONMENT_MISMATCH && $said !== null && $said !== '') {
+            if (in_array($code, self::DOCUMENT_WITHHELD, true) && $said !== null && trim($said) !== '') {
                 return new WP_Error('api_error', $said, ['status' => $status, 'code' => $code, 'message' => $said]);
             }
             return new WP_Error(
@@ -396,6 +406,15 @@ class SureAsShip_API {
      */
     public static function account_currency(): string {
         return strtoupper((string) get_option(self::ACCOUNT_CURRENCY_OPTION, ''));
+    }
+
+    /**
+     * A /rates line's rate_source: 'SAS' or 'BYOC', exactly as the API spells them, or ''
+     * when it says neither (an older API). Create takes only those two words back.
+     */
+    public static function rate_source(array $rate): string {
+        $source = $rate['rate_source'] ?? '';
+        return is_string($source) && in_array($source, ['SAS', 'BYOC'], true) ? $source : '';
     }
 
     /**
@@ -655,6 +674,9 @@ class SureAsShip_API {
             'packing' => $this->build_packing_config(),
             // Global accessorial options from plugin settings, priced into the quote.
             'options' => $this->build_rate_options(),
+            // Every line, each told apart by rate_source: a store with its own Canada Post
+            // account also gets ours, as the website shows both (hub R4-G065-6).
+            'rate_sources' => true,
         ];
 
         // Cross-border: the cart's customs lines, so the API can quote the prepaid duties
@@ -714,6 +736,9 @@ class SureAsShip_API {
                 'courier_name' => $carrier_name,
                 'service_code' => $rate['service'] ?? '',
                 'service_name' => $rate['name'] ?? '',
+                // Whose carrier account the line is on: 'SAS' (ours) or 'BYOC' (the
+                // merchant's own); '' from an API that does not say. Sent back on create.
+                'rate_source' => self::rate_source($rate),
                 'price' => $commercial_price,           // Commercial (merchant cost)
                 'retail_price' => $retail_price,        // Retail (customer display)
                 'price_before_tax' => $price_before_tax,

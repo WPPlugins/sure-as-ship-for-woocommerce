@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.19
+Stable tag: 2.0.20
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -119,6 +119,12 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.20 =
+* New: A store with its own Canada Post account also sees Sure As Ship's Canada Post rates. Checkout shows one option per service, the cheaper of the two (your own account's on a tie), and the order books the one the shopper chose. The Book dialog lists both and says whose account each is on
+* New: Test Connection says why your account cannot book shipments right now (for example, a paused account or a card that is needed), in Sure As Ship's own words
+* Changed: A shipment booked with a test API key no longer sends the shopper its sandbox tracking number. The order gets a private note instead, and the order emails and My Account page leave the number out
+* Fix: A label, QR code, return label or customs document that Sure As Ship holds back (a paused account, a cancelled shipment, or a booking that was not paid for) says why, in Sure As Ship's own words, instead of an HTTP error number
 
 = 2.0.19 =
 * New: "If duties can't be estimated at checkout" in the International Shipping settings. By default the rate is still shown and you pay the duty when the order is booked; choose "Hide rates that include duties." to leave those rates out. With Hide chosen, the fallback rate is also left out for addresses where a duty would be prepaid (the U.S., and Canada Post's EU countries)
@@ -273,6 +279,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.20 =
+Stores with their own Canada Post account also see Sure As Ship's Canada Post rates. Test Connection says why booking is refused, test-key bookings no longer email a sandbox tracking number, and held-back labels say why.
 
 = 2.0.19 =
 Says what to do with the commercial invoice of cross-border shipments, including FedEx's CUSMA invoice, shows prices as pre-tax plus tax, and adds a setting for rates whose duties can't be estimated.

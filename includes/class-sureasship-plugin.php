@@ -581,7 +581,8 @@ final class SureAsShip_WooCommerce {
         $carrier = (string) $order->get_meta('_sureasship_carrier_name');
         $tracking_url = (string) $order->get_meta('_sureasship_tracking_url');
 
-        if ($tracking_number === '') {
+        // A test key's sandbox number tracks nothing: never in the shopper's email.
+        if ($tracking_number === '' || SureAsShip_Order_Handler::booked_on_test_key($order)) {
             return;
         }
 
@@ -616,7 +617,8 @@ final class SureAsShip_WooCommerce {
         $carrier = (string) $order->get_meta('_sureasship_carrier_name');
         $tracking_url = (string) $order->get_meta('_sureasship_tracking_url');
 
-        if ($tracking_number === '') {
+        // Nor on the shopper's order page.
+        if ($tracking_number === '' || SureAsShip_Order_Handler::booked_on_test_key($order)) {
             return;
         }
 
@@ -1685,6 +1687,15 @@ final class SureAsShip_WooCommerce {
             ];
         }
 
+        // Why booking is refused when billing is not the reason (a suspended or paused account,
+        // the new-account limit, a franchise with no card, BYOC with no carrier): the hub's own
+        // sentence, the one a booking would be refused with. Without it, a store that could not
+        // book was told only that it was connected.
+        $blocked_message = is_string($profile_data['create_blocked_message'] ?? null) ? trim($profile_data['create_blocked_message']) : '';
+        if ($blocked_message !== '') {
+            $response['warnings'][] = ['message' => $blocked_message, 'url' => '', 'link_text' => ''];
+        }
+
         // Say at connect time what checkout would otherwise only show as "no shipping
         // options": rates in one currency are never shown in a store selling in another.
         $account_currency = strtoupper((string) ($profile_data['billing_currency'] ?? ''));
@@ -1742,7 +1753,8 @@ final class SureAsShip_WooCommerce {
         // The price the dialog showed, so the API never charges more than that.
         $expected = $this->post_text('expected_price_cents');
         $expected_price_cents = ctype_digit($expected) ? (int) $expected : null;
-        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents);
+        // Whose account the chosen line is on ('SAS' or 'BYOC'); anything else is sent as none.
+        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents, $this->post_text('rate_source'));
 
         if (is_wp_error($result)) {
             $this->note_manual_booking_failure($order, $result);
@@ -1780,7 +1792,6 @@ final class SureAsShip_WooCommerce {
         $handler = new SureAsShip_Order_Handler($this->api);
         $rate_data = $handler->get_order_rate_data($order);
         $checkout_service = $rate_data['service_code'] ?? null;
-        $checkout_courier = $rate_data['courier_code'] ?? null;
 
         $response = [
             'default_origin_name' => ($default_origin['name'] ?? '') ?: (($default_origin['city'] ?? '') ?: __('Default', 'sure-as-ship-for-woocommerce')),
@@ -1792,16 +1803,13 @@ final class SureAsShip_WooCommerce {
             $default_quote = $handler->get_quote_for_order($order, $default_origin_id);
             $new_quote = $handler->get_quote_for_order($order, $new_origin_id);
 
-            $find = static function ($quote) use ($checkout_service, $checkout_courier) {
-                if (is_wp_error($quote)) {
+            // The same service on the same account (our line or the merchant's own) as the
+            // customer chose, matched as the Book dialog matches it.
+            $find = static function ($quote) use ($rate_data) {
+                if (is_wp_error($quote) || !is_array($rate_data)) {
                     return null;
                 }
-                foreach ((array) ($quote['rates'] ?? []) as $rate) {
-                    if ($rate['service_code'] === $checkout_service && (!$checkout_courier || $rate['courier_code'] === $checkout_courier)) {
-                        return $rate;
-                    }
-                }
-                return null;
+                return SureAsShip_Order_Handler::customer_choice((array) ($quote['rates'] ?? []), $rate_data);
             };
 
             $default_rate = $find($default_quote);
@@ -1894,7 +1902,8 @@ final class SureAsShip_WooCommerce {
 
         $file = $this->api->download($endpoint);
         if (is_wp_error($file)) {
-            wp_die(esc_html($file->get_error_message()), '', ['response' => 502]);
+            // The hub's suspended-account sentence has a line break in it: kept, as Test Connection keeps it.
+            wp_die(nl2br(esc_html($file->get_error_message())), '', ['response' => 502]);
         }
 
         $type = strtolower(trim(explode(';', $file['content_type'])[0]));

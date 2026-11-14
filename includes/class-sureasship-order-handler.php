@@ -59,6 +59,21 @@ class SureAsShip_Order_Handler {
     public const PICKUP_WINDOW_META = '_sureasship_pickup_window';
 
     /**
+     * 'yes' when the order's shipment was booked with a test API key (a sandbox label), so
+     * its tracking number is kept from the shopper; 'no' on a live key. Absent on orders
+     * booked before 2.0.20.
+     */
+    public const TEST_KEY_META = '_sureasship_test_key';
+
+    /**
+     * Whether the order's shipment was booked on a test key, so its tracking number must
+     * never reach the shopper (emails, the My Account order page).
+     */
+    public static function booked_on_test_key(WC_Order $order): bool {
+        return $order->get_meta(self::TEST_KEY_META) === 'yes';
+    }
+
+    /**
      * The booking's warnings (booking_warnings()), as shown on the order screen.
      */
     public const BOOKING_WARNINGS_META = '_sureasship_booking_warnings';
@@ -382,11 +397,54 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * The Book dialog's key for a rate: carrier, service and source ('SAS', 'BYOC' or '').
+     */
+    public static function rate_key(string $courier_code, string $service_code, string $rate_source): string {
+        return strtolower($courier_code) . ':' . $service_code . ':' . $rate_source;
+    }
+
+    /**
+     * Whose account a line is on, in the website's words (rating results' Source column,
+     * as the Shopify app's Book dialog says it). Shown only when both are listed.
+     */
+    public static function rate_source_text(string $rate_source): string {
+        return $rate_source === 'BYOC'
+            ? __('BYOC: you pay the courier directly, we charge a platform fee', 'sure-as-ship-for-woocommerce')
+            : __('SAS: Sure As Ship bills everything', 'sure-as-ship-for-woocommerce');
+    }
+
+    /**
+     * The rate that is the service the customer picked at checkout, or null. Same carrier
+     * and service, on the source the order saved. An order that saved none (placed before
+     * 2.0.20) was booked on the merchant's own line where there is one, so that line is
+     * matched first and ours only when it is the only one (the hub's customerChoice rule).
+     *
+     * @param array<int, array<string, mixed>> $rates get_quote_for_order() rates
+     * @param array<string, mixed> $chosen The order's saved checkout rate
+     * @return array<string, mixed>|null
+     */
+    public static function customer_choice(array $rates, array $chosen): ?array {
+        $source = SureAsShip_API::rate_source($chosen);
+        $match = null;
+        foreach ($rates as $rate) {
+            if (strtolower((string) ($chosen['courier_code'] ?? '')) !== $rate['courier_code']
+                || (string) ($chosen['service_code'] ?? '') !== $rate['service_code']) {
+                continue;
+            }
+            if ($source !== '' ? $rate['rate_source'] === $source : ($match === null || $rate['rate_source'] === 'BYOC')) {
+                $match = $rate;
+            }
+        }
+        return $match;
+    }
+
+    /**
      * The cheapest service that can be booked with nobody looking: it must come with a
      * tracking number (the customer's email and the order screen need one; Canada Post
      * Small Packet has none), have the customer's phone when the carrier needs it, and
-     * have its U.S. duty known. Ties go to the faster service. The Shopify app picks the
-     * same way (hub ShopifyOrderRates::cheapest).
+     * have its U.S. duty known. Ties go to the faster service, then to the merchant's own
+     * carrier account (BYOC), the line it was booked on before both were offered. The
+     * Shopify app picks the same way (hub ShopifyOrderRates::cheapest).
      *
      * @param array<int, array<string, mixed>> $rates get_quote_for_order() rates
      * @return array<string, mixed>|null
@@ -401,7 +459,9 @@ class SureAsShip_Order_Handler {
             }
             $cents = (int) ($rate['price_cents'] ?? 0);
             $days = isset($rate['transit_days']) && is_numeric($rate['transit_days']) ? (int) $rate['transit_days'] : PHP_INT_MAX;
-            if ($best === null || $cents < $best['cents'] || ($cents === $best['cents'] && $days < $best['days'])) {
+            $own_wins = ($rate['rate_source'] ?? '') === 'BYOC' && ($best['rate']['rate_source'] ?? '') !== 'BYOC';
+            if ($best === null || $cents < $best['cents'] || ($cents === $best['cents'] && $days < $best['days'])
+                || ($cents === $best['cents'] && $days === $best['days'] && $own_wins)) {
                 $best = ['rate' => $rate, 'cents' => $cents, 'days' => $days];
             }
         }
@@ -440,7 +500,7 @@ class SureAsShip_Order_Handler {
             );
         }
 
-        $result = $this->book_with_service($order, (string) $rate['courier_code'], (string) $rate['service_code'], '', (string) $rate['service_name']);
+        $result = $this->book_with_service($order, (string) $rate['courier_code'], (string) $rate['service_code'], '', (string) $rate['service_name'], null, (string) ($rate['rate_source'] ?? ''));
         if (!is_wp_error($result)) {
             $titles = array_map(static fn($method) => $method->get_name(), array_values($order->get_shipping_methods()));
             $order->add_order_note(sprintf(
@@ -560,14 +620,17 @@ class SureAsShip_Order_Handler {
      *
      * @param int|null $expected_price_cents The price the dialog showed (/rates price_cents):
      *        never charged above it. Null (auto-book's own pick) books at today's price.
+     * @param string $rate_source The chosen line's rate_source ('SAS' or 'BYOC'); '' books
+     *        the line the account books by default (its own Canada Post account, if any).
      * @return array|WP_Error
      */
-    public function book_with_service(WC_Order $order, string $courier_code, string $service_code, string $origin_id = '', string $service_name = '', ?int $expected_price_cents = null) {
+    public function book_with_service(WC_Order $order, string $courier_code, string $service_code, string $origin_id = '', string $service_name = '', ?int $expected_price_cents = null, string $rate_source = '') {
         $rate_data = [
             'courier_code' => $courier_code,
             'courier_name' => $this->get_carrier_display_name($courier_code),
             'service_code' => $service_code,
             'service_name' => $service_name !== '' ? $service_name : $service_code,
+            'rate_source' => SureAsShip_API::rate_source(['rate_source' => $rate_source]),
         ];
         if ($expected_price_cents !== null) {
             $rate_data['expected_price_cents'] = $expected_price_cents;
@@ -965,6 +1028,13 @@ class SureAsShip_Order_Handler {
             'pickup' => $this->build_pickup_request($from),
             'reference' => $this->order_reference($order),
         ];
+        // Whose account the chosen line is on ('SAS' ours, 'BYOC' the merchant's own): the
+        // API prices, charges and books that one. None (an order placed before 2.0.20, or an
+        // older API) books the account's default line, as before.
+        $rate_source = SureAsShip_API::rate_source($rate_data);
+        if ($rate_source !== '') {
+            $shipment_data['rate_source'] = $rate_source;
+        }
         // The price the order screen showed for this service: the API refuses with 409
         // PRICE_CHANGED, writing nothing, if the charge has gone up since (hub 2d09fecf).
         if (isset($rate_data['expected_price_cents'])) {
@@ -1106,6 +1176,10 @@ class SureAsShip_Order_Handler {
         $order->update_meta_data('_sureasship_shipment_id', $shipment_id);
         $order->update_meta_data('_sureasship_tracking_number', $tracking_number);
         $order->update_meta_data('_sureasship_tracking_url', $tracking_url);
+        // Booked on a test key: a sandbox label whose number tracks nothing, so the shopper
+        // is never sent it (hub R4-G100-1: the Shopify app emailed one to a real shopper).
+        $test_key = $this->api->is_test_key();
+        $order->update_meta_data(self::TEST_KEY_META, $test_key ? 'yes' : 'no');
         $order->update_meta_data('_sureasship_international', strtoupper((string) $shipment_data['from']['country']) !== strtoupper((string) $shipment_data['to']['country']) ? 'yes' : 'no');
         // The pickup window the CARRIER agreed to (fitted to its own hours, so it can be
         // narrower than the one in the settings). Null when no pickup was scheduled.
@@ -1221,7 +1295,9 @@ class SureAsShip_Order_Handler {
         }
 
         $settings = get_option('woocommerce_sureasship_settings', []);
-        if ($tracking_number !== '' && ($settings['notify_customer'] ?? 'yes') === 'yes') {
+        if ($tracking_number !== '' && $test_key && ($settings['notify_customer'] ?? 'yes') === 'yes') {
+            $order->add_order_note(__('Booked with a test API key, so the customer was not sent this sandbox tracking number. It tracks nothing. Book with your live key to ship this order.', 'sure-as-ship-for-woocommerce'));
+        } elseif ($tracking_number !== '' && ($settings['notify_customer'] ?? 'yes') === 'yes') {
             $order->add_order_note(
                 $tracking_url !== ''
                     /* translators: 1: carrier name, 2: tracking number, 3: tracking URL */
@@ -1442,7 +1518,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_tax_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_tax_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META, self::TEST_KEY_META] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {
@@ -1634,6 +1710,8 @@ class SureAsShip_Order_Handler {
             'items' => $items,
             'packing' => $this->api->build_packing_config(),
             'options' => $this->build_accessorial_options(),
+            // Both lines when the account has its own Canada Post account (as at checkout).
+            'rate_sources' => true,
         ];
 
         // Same carriers as checkout: the dialog offered services from carriers the
@@ -1684,11 +1762,16 @@ class SureAsShip_Order_Handler {
             // differ from the store's (this screen has no checkout currency guard).
             $currency = strtoupper((string) ($rate['currency'] ?? ''));
 
+            $rate_source = SureAsShip_API::rate_source((array) $rate);
             $formatted_rates[] = [
+                // Carrier, service and source: our line and the merchant's own can share a service.
+                'key' => self::rate_key($carrier_code, (string) ($rate['service'] ?? ''), $rate_source),
                 'courier_code' => $carrier_code,
                 'courier_name' => (string) ($rate['carrier_name'] ?? $this->get_carrier_display_name($carrier_code)),
                 'service_code' => (string) ($rate['service'] ?? ''),
                 'service_name' => (string) ($rate['name'] ?? ''),
+                'rate_source' => $rate_source,
+                'source_text' => '',
                 'price' => $price,
                 // Plain text: the admin script inserts it with .text(), never as HTML.
                 'currency' => $currency,
@@ -1709,15 +1792,18 @@ class SureAsShip_Order_Handler {
 
         // The dialog opens on the service the customer picked at checkout, else the one
         // auto-book would take (as the Shopify app's Book dialog does).
-        $chosen = $this->get_order_rate_data($order);
-        $selected = null;
-        foreach ($formatted_rates as $rate) {
-            if ($chosen && strtolower((string) ($chosen['courier_code'] ?? '')) === $rate['courier_code']
-                && (string) ($chosen['service_code'] ?? '') === $rate['service_code']) {
-                $selected = $rate;
-                break;
+        // Our line and the merchant's own both listed: say whose account each is on, in the
+        // website's words, as the Shopify app's Book dialog does.
+        $sources = array_column($formatted_rates, 'rate_source');
+        if (in_array('SAS', $sources, true) && in_array('BYOC', $sources, true)) {
+            foreach ($formatted_rates as &$rate) {
+                $rate['source_text'] = self::rate_source_text($rate['rate_source']);
             }
+            unset($rate);
         }
+
+        $chosen = $this->get_order_rate_data($order);
+        $selected = $chosen ? self::customer_choice($formatted_rates, $chosen) : null;
         $selected = $selected ?? self::cheapest_tracked_rate($formatted_rates, self::recipient_phone($order) !== '');
 
         $total_weight = 0.0;
@@ -1729,7 +1815,7 @@ class SureAsShip_Order_Handler {
         // count + total weight — the box count is known only after booking.
         return [
             'rates' => $formatted_rates,
-            'selected_key' => $selected ? $selected['courier_code'] . ':' . $selected['service_code'] : '',
+            'selected_key' => $selected ? $selected['key'] : '',
             'package_summary' => sprintf(
                 /* translators: 1: number of items, 2: total weight in pounds */
                 _n('%1$d item, %2$.2f lb', '%1$d items, %2$.2f lb', count($items), 'sure-as-ship-for-woocommerce'),

@@ -69,6 +69,15 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     private const EU_POSTAL_DDP_COUNTRIES = ['AT', 'BE', 'CY', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'IT', 'LU', 'MT', 'NL', 'PT', 'SE', 'SK'];
     private const EU_POSTAL_DDP_START = '2026-11-04';
 
+    /** "Which options should shoppers see?" (rate_choice); the Shopify app stores the same keys. */
+    public const RATE_CHOICE_CHEAPEST = 'cheapest_any';
+    public const RATE_CHOICE_RANGE = 'carrier_range';
+    public const RATE_CHOICE_ONE_PER_CARRIER = 'one_per_carrier';
+    public const RATE_CHOICE_FASTEST = 'cheapest_fastest';
+
+    /** The example's maximums run 0 to this, the most max_rates allows. */
+    private const RATE_EXAMPLE_MAX = 20;
+
     /**
      * API client
      */
@@ -147,13 +156,15 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             // US and the EU, more carriers in Canada). The keys differ from the store-wide
             // ones on purpose: WooCommerce's get_option() reads an instance key first, so a
             // zone field named "carriers" would hide the store-wide setting from this method.
+            'zone_inherits' => [
+                'title' => '',
+                'type' => 'zone_inherits',
+            ],
             'zone_carriers' => [
                 'title' => __('Carriers in This Zone', 'sure-as-ship-for-woocommerce'),
-                'type' => 'multiselect',
-                'class' => 'wc-enhanced-select',
+                'type' => 'carrier_checkboxes',
                 'default' => [],
-                'options' => self::carrier_options(),
-                'description' => __('Leave empty to use the carriers on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Tick none to use the carriers on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
             ],
             'zone_hide_untracked' => [
                 'title' => __('Hide Services With No Tracking', 'sure-as-ship-for-woocommerce'),
@@ -163,11 +174,34 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'description' => __('Adds to the setting on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
             ],
             'zone_hidden_services' => [
-                'title' => __('Hide These Services', 'sure-as-ship-for-woocommerce'),
+                'title' => __('Services in This Zone', 'sure-as-ship-for-woocommerce'),
                 'type' => 'service_multiselect',
-                'class' => 'wc-enhanced-select',
+                'zone' => true,
                 'default' => [],
-                'description' => __('Hidden in this zone as well as the services hidden on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Untick a service to hide it in this zone. Services hidden on the Sure As Ship settings page are hidden here too.', 'sure-as-ship-for-woocommerce'),
+            ],
+            // A zone's own "Which options should shoppers see?" and maximum (Jeff, 2026-11-15:
+            // ship it in 2.0.22, not later). Blank uses the settings page's.
+            'zone_rate_choice' => [
+                'title' => __('Which options should shoppers see in this zone?', 'sure-as-ship-for-woocommerce'),
+                'type' => 'rate_choice',
+                'zone' => true,
+                'default' => '',
+            ],
+            'zone_max_rates' => [
+                'title' => __('Maximum Options to Show in This Zone', 'sure-as-ship-for-woocommerce'),
+                'type' => 'number',
+                'default' => '',
+                'description' => __("Leave blank to use the settings page's maximum. 0 means no limit.", 'sure-as-ship-for-woocommerce'),
+                'custom_attributes' => [
+                    'min' => '0',
+                    'max' => '20',
+                ],
+            ],
+            'zone_rate_example' => [
+                'title' => __('Example with made-up prices', 'sure-as-ship-for-woocommerce'),
+                'type' => 'rate_example',
+                'zone' => true,
             ],
         ];
 
@@ -219,17 +253,23 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'type' => 'origin_locations',
                 'description' => __('Checkout rates are quoted from the default location.', 'sure-as-ship-for-woocommerce'),
             ],
-            'rate_settings' => [
-                'title' => __('Rate Display Settings', 'sure-as-ship-for-woocommerce'),
+            // Blaine, 2026-11-15: the same choices on this page and in each zone were
+            // confusing. This page holds the defaults; the overview names the zones that
+            // add their own, and each zone's settings say what they take from here.
+            'service_settings' => [
+                'title' => __('Carriers and Services: Defaults for Every Zone', 'sure-as-ship-for-woocommerce'),
                 'type' => 'title',
+                'description' => __('These apply in every shipping zone. A zone can also use its own carriers and hide more services: go to WooCommerce &rarr; Settings &rarr; Shipping, edit the zone, then edit Sure As Ship in it.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'zone_overview' => [
+                'title' => __('Zones With Their Own Choices', 'sure-as-ship-for-woocommerce'),
+                'type' => 'zone_overview',
             ],
             'carriers' => [
                 'title' => __('Enabled Carriers', 'sure-as-ship-for-woocommerce'),
-                'type' => 'multiselect',
-                'class' => 'wc-enhanced-select',
+                'type' => 'carrier_checkboxes',
                 'default' => ['canadapost'],
-                'options' => self::carrier_options(),
-                'description' => __('Carriers to quote at checkout. Leave empty to quote every carrier on your account. A shipping zone can choose its own carriers in its Sure As Ship settings.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Carriers to quote at checkout. Tick none to quote every carrier on your account.', 'sure-as-ship-for-woocommerce'),
             ],
             'hide_untracked' => [
                 'title' => __('Hide Services With No Tracking', 'sure-as-ship-for-woocommerce'),
@@ -239,21 +279,37 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'description' => __("Canada Post's Small Packet services (USA Air, International Air and International Surface) come with no tracking number.", 'sure-as-ship-for-woocommerce'),
             ],
             'hidden_services' => [
-                'title' => __('Hidden Services', 'sure-as-ship-for-woocommerce'),
+                'title' => __('Services to Offer', 'sure-as-ship-for-woocommerce'),
                 'type' => 'service_multiselect',
-                'class' => 'wc-enhanced-select',
                 'default' => [],
-                'description' => __("Services never offered at checkout. Leave empty to offer every service. Auto-book's cheapest tracked service skips them too; the order screen's Book dialog still lists every service.", 'sure-as-ship-for-woocommerce'),
+                'description' => __("Untick a service to never offer it at checkout. Auto-book's cheapest tracked service skips unticked services too; the order screen's Book dialog still lists every service.", 'sure-as-ship-for-woocommerce'),
             ],
-            'rate_display' => [
-                'title' => __('Rate Display', 'sure-as-ship-for-woocommerce'),
-                'type' => 'select',
-                'default' => 'all',
-                'options' => [
-                    'all' => __('Show all rates', 'sure-as-ship-for-woocommerce'),
-                    'cheapest' => __('Show only cheapest rate', 'sure-as-ship-for-woocommerce'),
-                    'cheapest_per_carrier' => __('Show cheapest per carrier', 'sure-as-ship-for-woocommerce'),
+            'rate_settings' => [
+                'title' => __('Rate Display Settings', 'sure-as-ship-for-woocommerce'),
+                'type' => 'title',
+            ],
+            // Which options shoppers see (Blaine, 2026-11-15: with Canada Post, Purolator and
+            // UPS on, a maximum of 5 cut by price alone never reached UPS). Replaces the
+            // 2.0.21 "Rate Display" select; maybe_upgrade_settings() carries a store's old
+            // choice over. The Shopify app offers the same three, in the same words.
+            'rate_choice' => [
+                'title' => __('Which options should shoppers see?', 'sure-as-ship-for-woocommerce'),
+                'type' => 'rate_choice',
+                'default' => self::RATE_CHOICE_CHEAPEST,
+            ],
+            'max_rates' => [
+                'title' => __('Maximum Options to Show', 'sure-as-ship-for-woocommerce'),
+                'type' => 'number',
+                'default' => '5',
+                'description' => __('The most options a shopper sees at checkout. 0 means no limit.', 'sure-as-ship-for-woocommerce'),
+                'custom_attributes' => [
+                    'min' => '0',
+                    'max' => '20',
                 ],
+            ],
+            'rate_example' => [
+                'title' => __('Example with made-up prices', 'sure-as-ship-for-woocommerce'),
+                'type' => 'rate_example',
             ],
             'pass_savings' => [
                 'title' => __('Customer Pricing', 'sure-as-ship-for-woocommerce'),
@@ -262,17 +318,6 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'default' => 'yes',
                 'description' => __('When enabled (default), customers see your discounted commercial rate at checkout. When disabled, customers see the full retail rate and you keep the difference between retail and your discounted cost as margin. Either way, you are billed the discounted commercial rate.', 'sure-as-ship-for-woocommerce'),
                 'desc_tip' => true,
-            ],
-            'max_rates' => [
-                'title' => __('Maximum Rates to Show', 'sure-as-ship-for-woocommerce'),
-                'type' => 'number',
-                'default' => '5',
-                'description' => __('Limit the number of shipping options shown at checkout (0 for unlimited). Rates are sorted by price, lowest first.', 'sure-as-ship-for-woocommerce'),
-                'desc_tip' => true,
-                'custom_attributes' => [
-                    'min' => '0',
-                    'max' => '20',
-                ],
             ],
             'show_delivery_time' => [
                 'title' => __('Show Delivery Time', 'sure-as-ship-for-woocommerce'),
@@ -362,11 +407,19 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'default' => 'no',
                 'description' => __('Uses the auto-book status above. Picks the cheapest service that comes with a tracking number, priced as your Sure As Ship account pays for it, and notes on the order which one and why. Local pickup orders are never booked. When this is off, those orders wait for you to book them from the order screen.', 'sure-as-ship-for-woocommerce'),
             ],
+            // Before 2.0.22 this also sent the tracking email (as a customer note). That email
+            // is now "Order shipped (Sure As Ship)", switched on or off with WooCommerce's
+            // other emails, so this box is only the tracking number in the order emails.
             'notify_customer' => [
-                'title' => __('Tracking Email', 'sure-as-ship-for-woocommerce'),
+                'title' => __('Tracking in Order Emails', 'sure-as-ship-for-woocommerce'),
                 'type' => 'checkbox',
-                'label' => __('Email the customer their tracking number when a shipment is booked', 'sure-as-ship-for-woocommerce'),
+                'label' => __("Add the tracking number to the customer's Completed order email", 'sure-as-ship-for-woocommerce'),
                 'default' => 'yes',
+                'description' => sprintf(
+                    /* translators: %s: URL of the Order shipped email's settings */
+                    __('Also added to the Processing order email when the shipment is booked before that email goes out. The email sent when a shipment is booked is <a href="%s">Order shipped (Sure As Ship)</a> under WooCommerce &rarr; Settings &rarr; Emails, where you can turn it off or change its subject, heading and message.', 'sure-as-ship-for-woocommerce'),
+                    esc_url(admin_url('admin.php?page=wc-settings&tab=email&section=sureasship_email_order_shipped'))
+                ),
             ],
 
             // ─── Global Shipping Options ────────────────────────────────────
@@ -540,6 +593,324 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
+     * The three choices, in the words the settings page and the Shopify app show.
+     *
+     * @return array<string, array{label: string, hint: string}>
+     */
+    private static function rate_choices(): array {
+        return [
+            self::RATE_CHOICE_CHEAPEST => [
+                'label' => __('The cheapest options, from any carrier', 'sure-as-ship-for-woocommerce'),
+                'hint' => __('Every service, cheapest first.', 'sure-as-ship-for-woocommerce'),
+            ],
+            self::RATE_CHOICE_RANGE => [
+                'label' => __('A range of carriers', 'sure-as-ship-for-woocommerce'),
+                'hint' => __("Each carrier's cheapest option first, then the next cheapest from any carrier.", 'sure-as-ship-for-woocommerce'),
+            ],
+            self::RATE_CHOICE_ONE_PER_CARRIER => [
+                'label' => __('One per carrier', 'sure-as-ship-for-woocommerce'),
+                'hint' => __("Only each carrier's cheapest option.", 'sure-as-ship-for-woocommerce'),
+            ],
+            self::RATE_CHOICE_FASTEST => [
+                'label' => __('The cheapest and the fastest', 'sure-as-ship-for-woocommerce'),
+                'hint' => __('The cheapest option, and the one that arrives soonest. Just one when the cheapest is also the fastest.', 'sure-as-ship-for-woocommerce'),
+            ],
+        ];
+    }
+
+    /**
+     * The choice and maximum a store's settings mean. A store not yet carried over from
+     * 2.0.21's "Rate Display" reads as SureAsShip_WooCommerce::maybe_upgrade_settings()
+     * carries it: "cheapest only" is the cheapest options with a maximum of 1, "cheapest
+     * per carrier" is one per carrier, and "all" the cheapest options.
+     *
+     * @param array<string, mixed> $settings
+     * @return array{choice: string, max: int}
+     */
+    public static function rate_choice_from(array $settings): array {
+        $max = max(0, (int) ($settings['max_rates'] ?? 5));
+        $choice = (string) ($settings['rate_choice'] ?? '');
+        if (isset(self::rate_choices()[$choice])) {
+            return ['choice' => $choice, 'max' => $max];
+        }
+        $legacy = (string) ($settings['rate_display'] ?? 'all');
+        if ($legacy === 'cheapest_per_carrier') {
+            return ['choice' => self::RATE_CHOICE_ONE_PER_CARRIER, 'max' => $max];
+        }
+        return ['choice' => self::RATE_CHOICE_CHEAPEST, 'max' => $legacy === 'cheapest' ? 1 : $max];
+    }
+
+    /**
+     * The choice and maximum this method uses: the settings page's, with a zone's own
+     * choice or maximum in their place when the zone sets one.
+     *
+     * @return array{choice: string, max: int}
+     */
+    public function rate_choice_in_effect(): array {
+        $in_effect = self::rate_choice_from(is_array($this->settings) ? $this->settings : []);
+        if ($this->instance_id) {
+            $choice = (string) $this->get_instance_option('zone_rate_choice', '');
+            if (isset(self::rate_choices()[$choice])) {
+                $in_effect['choice'] = $choice;
+            }
+            $max = $this->get_instance_option('zone_max_rates', '');
+            if (is_numeric($max)) {
+                $in_effect['max'] = max(0, (int) $max);
+            }
+        }
+        return $in_effect;
+    }
+
+    /**
+     * A choice and maximum in words: "A range of carriers, at most 4" ("no limit" for 0),
+     * or lowercased to sit inside a sentence.
+     *
+     * @param array{choice: string, max: int} $rate_choice
+     */
+    private static function describe_rate_choice(array $rate_choice, bool $in_sentence): string {
+        $label = self::rate_choices()[$rate_choice['choice']]['label'] ?? '';
+        $max = $rate_choice['max'] > 0
+            /* translators: %d: the most options a shopper sees */
+            ? sprintf(__('at most %d', 'sure-as-ship-for-woocommerce'), $rate_choice['max'])
+            : __('no limit', 'sure-as-ship-for-woocommerce');
+        return ($in_sentence ? lcfirst($label) : $label) . ', ' . $max;
+    }
+
+    /**
+     * The options a shopper sees: the rates (already sorted by the price the shopper sees,
+     * cheapest first, ties in the order the API sent them) filtered to the ones the choice
+     * picks, still in that order.
+     *
+     * - cheapest options: the first $max.
+     * - a range of carriers: each carrier's first rate, in price order; then, while there is
+     *   room, the next cheapest of the rest. When there are $max carriers or more, the $max
+     *   cheapest carriers' first rates.
+     * - one per carrier: each carrier's first rate, then the first $max of those.
+     * - the cheapest and the fastest: the first rate, and the rate with the fewest
+     *   transit_days (a rate with none is never the fastest; a tie goes to the cheaper),
+     *   one rate when they are the same; then the first $max of those.
+     *
+     * $max 0 is no limit. A carrier is its courier_code, so a store's own-account line
+     * counts toward its carrier.
+     *
+     * @param array<int, array<string, mixed>> $sorted
+     * @return array<int, array<string, mixed>>
+     */
+    public static function select_rates(array $sorted, string $choice, int $max): array {
+        $sorted = array_values($sorted);
+        $firsts = [];
+        foreach ($sorted as $index => $rate) {
+            $carrier = strtolower((string) ($rate['courier_code'] ?? ''));
+            if (!isset($firsts[$carrier])) {
+                $firsts[$carrier] = $index;
+            }
+        }
+        $firsts = array_values($firsts);
+        $room = $max > 0 ? $max : PHP_INT_MAX;
+
+        if ($choice === self::RATE_CHOICE_ONE_PER_CARRIER) {
+            $picked = array_slice($firsts, 0, min($room, count($firsts)));
+        } elseif ($choice === self::RATE_CHOICE_FASTEST) {
+            $picked = $sorted === [] ? [] : [0];
+            $fastest = null;
+            foreach ($sorted as $index => $rate) {
+                $days = $rate['transit_days'] ?? null;
+                if (is_numeric($days) && (int) $days > 0 && ($fastest === null || (int) $days < $fastest[1])) {
+                    $fastest = [$index, (int) $days];
+                }
+            }
+            if ($fastest !== null && $fastest[0] !== 0) {
+                $picked[] = $fastest[0];
+            }
+            $picked = array_slice($picked, 0, min($room, count($picked)));
+        } elseif ($choice === self::RATE_CHOICE_RANGE) {
+            $picked = array_slice($firsts, 0, min($room, count($firsts)));
+            foreach (array_keys($sorted) as $index) {
+                if (count($picked) >= $room) {
+                    break;
+                }
+                if (!in_array($index, $picked, true)) {
+                    $picked[] = $index;
+                }
+            }
+            sort($picked);
+        } else {
+            $picked = array_slice(array_keys($sorted), 0, min($room, count($sorted)));
+        }
+
+        return array_map(static fn(int $index) => $sorted[$index], $picked);
+    }
+
+    /**
+     * The made-up rates the settings page's example uses (no API call, so it always shows).
+     *
+     * @return array<int, array{courier_code: string, label: string, price: float, transit_days: int}>
+     */
+    private static function example_rates(): array {
+        $rate = static fn(string $code, string $label, float $price, int $days) => ['courier_code' => $code, 'label' => $label, 'price' => $price, 'transit_days' => $days];
+        return [
+            $rate('canadapost', __('Canada Post Regular Parcel', 'sure-as-ship-for-woocommerce'), 11.20, 7),
+            $rate('canadapost', __('Canada Post Expedited Parcel', 'sure-as-ship-for-woocommerce'), 12.10, 3),
+            $rate('purolator', __('Purolator Ground', 'sure-as-ship-for-woocommerce'), 13.40, 3),
+            $rate('canadapost', __('Canada Post Xpresspost', 'sure-as-ship-for-woocommerce'), 16.80, 2),
+            $rate('purolator', __('Purolator Express', 'sure-as-ship-for-woocommerce'), 19.90, 1),
+            $rate('ups', __('UPS Standard', 'sure-as-ship-for-woocommerce'), 21.50, 3),
+            $rate('ups', __('UPS Express Saver', 'sure-as-ship-for-woocommerce'), 27.30, 1),
+        ];
+    }
+
+    /**
+     * Which example rates each choice shows at each maximum from 0 to 20, worked out by
+     * select_rates() itself, so the page's script only looks the answer up and has no
+     * copy of the rule.
+     *
+     * @return array<string, array<int, int[]>> choice => max => positions in example_rates()
+     */
+    public static function rate_example_table(): array {
+        $rates = self::example_rates();
+        foreach ($rates as $index => &$rate) {
+            $rate['position'] = $index;
+        }
+        unset($rate);
+        $table = [];
+        foreach (array_keys(self::rate_choices()) as $choice) {
+            for ($max = 0; $max <= self::RATE_EXAMPLE_MAX; $max++) {
+                $table[$choice][$max] = array_map(static fn($rate) => (int) $rate['position'], self::select_rates($rates, $choice, $max));
+            }
+        }
+        return $table;
+    }
+
+    /**
+     * One example option as text: "Canada Post Regular Parcel $11.20 (7 days)", in the
+     * store's currency format (wc_price's entities decoded, as the line is escaped once
+     * when shown).
+     *
+     * @param array{label: string, price: float, transit_days: int} $rate
+     */
+    private static function example_line(array $rate): string {
+        return $rate['label'] . ' ' . html_entity_decode(wp_strip_all_tags(wc_price($rate['price'])), ENT_QUOTES, 'UTF-8')
+            /* translators: %d: delivery days in the settings page's made-up example */
+            . ' (' . sprintf(_n('%d day', '%d days', $rate['transit_days'], 'sure-as-ship-for-woocommerce'), $rate['transit_days']) . ')';
+    }
+
+    /** The example's words for one choice and maximum, as the page first shows it. */
+    private static function rate_example_text(array $shown): string {
+        $rates = self::example_rates();
+        $seen = [];
+        $hidden = [];
+        foreach ($rates as $index => $rate) {
+            if (in_array($index, $shown, true)) {
+                $seen[] = self::example_line($rate);
+            } else {
+                $hidden[] = self::example_line($rate);
+            }
+        }
+        /* translators: 1: number of options shown, 2: number of example options */
+        $text = sprintf(__('Shoppers would see %1$d of these %2$d options:', 'sure-as-ship-for-woocommerce'), count($seen), count($rates)) . ' ' . implode(', ', $seen) . '.';
+        if ($hidden !== []) {
+            $text .= ' ' . __('Not shown:', 'sure-as-ship-for-woocommerce') . ' ' . implode(', ', $hidden) . '.';
+        }
+        return $text;
+    }
+
+    /**
+     * "Which options should shoppers see?": one radio button per choice, each with its hint,
+     * in a fieldset named by the question.
+     */
+    public function generate_rate_choice_html($key, $data) {
+        $field_key = $this->get_field_key($key);
+        $choices = self::rate_choices();
+        if (!empty($data['zone'])) {
+            $current = (string) $this->get_instance_option($key, '');
+            $current = isset($choices[$current]) ? $current : '';
+            $choices = ['' => [
+                'label' => __('Use the choice on the Sure As Ship settings page', 'sure-as-ship-for-woocommerce'),
+                /* translators: %s: the settings page's choice and maximum, e.g. "A range of carriers, at most 4" */
+                'hint' => sprintf(__('Now: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice(self::rate_choice_from(is_array($this->settings) ? $this->settings : []), false)),
+            ]] + $choices;
+        } else {
+            $current = self::rate_choice_from($this->settings)['choice'];
+        }
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
+            <td class="forminp">
+                <fieldset class="sureasship-rate-choice" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend">
+                    <?php foreach ($choices as $value => $choice) : $id = $field_key . '_' . ($value === '' ? 'settings_page' : $value); ?>
+                        <p>
+                            <label for="<?php echo esc_attr($id); ?>">
+                                <input type="radio" name="<?php echo esc_attr($field_key); ?>" id="<?php echo esc_attr($id); ?>" value="<?php echo esc_attr($value); ?>" aria-describedby="<?php echo esc_attr($id); ?>_hint" <?php checked($current, $value); ?>>
+                                <?php echo esc_html($choice['label']); ?>
+                            </label>
+                            <span class="description sureasship-rate-choice-hint" id="<?php echo esc_attr($id); ?>_hint"><?php echo esc_html($choice['hint']); ?></span>
+                        </p>
+                    <?php endforeach; ?>
+                </fieldset>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /** One of the choices; anything else is the cheapest options (in a zone, the settings page's). */
+    public function validate_rate_choice_field($key, $value) {
+        $value = is_string($value) ? sanitize_key($value) : '';
+        if (isset(self::rate_choices()[$value])) {
+            return $value;
+        }
+        return $key === 'zone_rate_choice' ? '' : self::RATE_CHOICE_CHEAPEST;
+    }
+
+    /** A zone's maximum: blank (the settings page's), or 0 to 20. */
+    public function validate_zone_max_rates_field($key, $value) {
+        $value = is_scalar($value) ? trim((string) $value) : '';
+        return $value === '' || !is_numeric($value) ? '' : (string) min(self::RATE_EXAMPLE_MAX, max(0, (int) $value));
+    }
+
+    /**
+     * The worked example under the choice and the maximum: what shoppers would see from
+     * seven made-up rates. The page's script redraws it as either changes (a polite live
+     * region, so a screen reader hears the new answer).
+     */
+    public function generate_rate_example_html($key, $data) {
+        $field_key = $this->get_field_key($key);
+        $zone = !empty($data['zone']);
+        $current = $zone ? $this->rate_choice_in_effect() : self::rate_choice_from($this->settings);
+        $defaults = self::rate_choice_from(is_array($this->settings) ? $this->settings : []);
+        $table = self::rate_example_table();
+        $shown = $table[$current['choice']][min($current['max'], self::RATE_EXAMPLE_MAX)];
+        $words = [
+            'lines' => array_map(static fn(array $rate) => self::example_line($rate), self::example_rates()),
+            /* translators: 1: number of options shown, 2: number of example options */
+            'seen' => __('Shoppers would see %1$d of these %2$d options:', 'sure-as-ship-for-woocommerce'),
+            'hidden' => __('Not shown:', 'sure-as-ship-for-woocommerce'),
+        ];
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_label"><?php echo esc_html((string) $data['title']); ?></span></th>
+            <td class="forminp">
+                <p class="sureasship-rate-example" id="<?php echo esc_attr($field_key); ?>" role="status" aria-live="polite" aria-labelledby="<?php echo esc_attr($field_key); ?>_label"
+                   data-table="<?php echo esc_attr((string) wp_json_encode($table)); ?>"
+                   data-words="<?php echo esc_attr((string) wp_json_encode($words)); ?>"
+                   data-choice-name="<?php echo esc_attr($this->get_field_key($zone ? 'zone_rate_choice' : 'rate_choice')); ?>"
+                   data-max-id="<?php echo esc_attr($this->get_field_key($zone ? 'zone_max_rates' : 'max_rates')); ?>"
+                   data-default-choice="<?php echo esc_attr($zone ? $defaults['choice'] : ''); ?>"
+                   data-default-max="<?php echo esc_attr($zone ? (string) $defaults['max'] : ''); ?>"><?php echo esc_html(self::rate_example_text($shown)); ?></p>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /** The example has no value to save. */
+    public function validate_rate_example_field($key, $value) {
+        return '';
+    }
+
+    /**
      * The Send all products to Sure As Ship panel (SureAsShip_Catalog_Export). Nothing in it is saved
      * with the settings.
      */
@@ -575,10 +946,17 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
-     * A list of services to hide, grouped by carrier, from the hub's service list
-     * (GET /services). A saved service the list no longer has stays listed, so it can
-     * still be removed; when the list cannot be loaded, the saved choices are shown with
-     * the reason.
+     * The services a store or zone offers, as checkboxes grouped by carrier, from the hub's
+     * service list (GET /services): ticked is offered, unticked is hidden, and what is saved
+     * is the list of hidden services (as in 2.0.21, so nothing is carried over). A saved
+     * service the list no longer has stays listed, so it can still be ticked again; when the
+     * list cannot be loaded, the saved choices are shown with the reason.
+     *
+     * Checkboxes, not a multiselect: WooCommerce's zone popup never turns a multiselect into
+     * its search box, so the popup showed a plain list where a click without Command or Ctrl
+     * dropped every earlier choice (Blaine, 2026-11-15). Each carrier has Tick all and Untick
+     * all buttons. In a zone, a service hidden on the settings page is shown unticked and
+     * locked, with the reason.
      *
      * WooCommerce also draws these settings whenever it loads a zone's methods: on every
      * checkout quote, and on the order screen when the Book dialog finds the order's zone
@@ -587,7 +965,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * drawn, and nobody waits on it.
      */
     public function generate_service_multiselect_html($key, $data) {
-        $saved = self::service_keys($this->get_option($key, []));
+        $field_key = $this->get_field_key($key);
+        $saved = array_fill_keys(self::service_keys($this->get_option($key, [])), true);
+        $in_zone = !empty($data['zone']);
+        $store_hidden = $in_zone ? array_fill_keys(self::service_keys($this->settings['hidden_services'] ?? []), true) : [];
         $services = $this->api->get_services(self::on_shipping_settings_screen());
         $note = '';
         if (is_wp_error($services) && $services->get_error_code() === 'not_loaded') {
@@ -605,7 +986,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'us' => __('US', 'sure-as-ship-for-woocommerce'),
             'international' => __('International', 'sure-as-ship-for-woocommerce'),
         ];
-        $options = [];
+        $groups = [];
         $listed = [];
         foreach ($services as $service) {
             $parts = [];
@@ -617,7 +998,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             }
             $label = $service['name'] . ($parts !== [] ? ' (' . implode(', ', $parts) . ')' : '');
             $service_key = self::service_key($service['carrier'], $service['service_code']);
-            $options[$service['carrier_name']][$service_key] = $label;
+            $groups[$service['carrier_name']][$service_key] = $label;
             $listed[$service_key] = true;
         }
         // With the list loaded, a saved service missing from it is one the carriers no longer
@@ -625,18 +1006,182 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         $unlisted = $listed !== []
             ? __('Not in the current service list', 'sure-as-ship-for-woocommerce')
             : __('Saved choices', 'sure-as-ship-for-woocommerce');
-        foreach ($saved as $service_key) {
+        foreach (array_keys($saved) as $service_key) {
             if (!isset($listed[$service_key])) {
-                $options[$unlisted][$service_key] = $service_key;
+                $groups[$unlisted][$service_key] = $service_key;
             }
         }
 
-        $data['type'] = 'multiselect';
-        $data['options'] = $options;
-        if ($note !== '') {
-            $data['description'] = trim((string) ($data['description'] ?? '') . ' ' . $note);
+        $description = trim((string) ($data['description'] ?? '') . ' ' . $note);
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
+            <td class="forminp">
+                <div class="sureasship-services" role="group" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description">
+                    <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo wp_kses_post($description); ?></p>
+                    <?php $n = 0; foreach ($groups as $carrier_name => $options) : $group_id = $field_key . '_group_' . $n++; ?>
+                        <fieldset class="sureasship-service-group">
+                            <legend id="<?php echo esc_attr($group_id); ?>"><?php echo esc_html((string) $carrier_name); ?></legend>
+                            <p class="sureasship-service-group-actions">
+                                <?php /* translators: %s: carrier name */ ?>
+                                <button type="button" class="button-link sureasship-services-tick" data-tick="1" aria-label="<?php echo esc_attr(sprintf(__('Tick all %s services', 'sure-as-ship-for-woocommerce'), $carrier_name)); ?>"><?php esc_html_e('Tick all', 'sure-as-ship-for-woocommerce'); ?></button>
+                                <?php /* translators: %s: carrier name */ ?>
+                                <button type="button" class="button-link sureasship-services-tick" data-tick="0" aria-label="<?php echo esc_attr(sprintf(__('Untick all %s services', 'sure-as-ship-for-woocommerce'), $carrier_name)); ?>"><?php esc_html_e('Untick all', 'sure-as-ship-for-woocommerce'); ?></button>
+                            </p>
+                            <ul class="sureasship-service-list">
+                                <?php foreach ($options as $service_key => $label) : $id = $field_key . '_' . sanitize_html_class(str_replace(':', '_', (string) $service_key)); ?>
+                                    <li>
+                                        <?php if (isset($store_hidden[$service_key])) : ?>
+                                            <?php if (isset($saved[$service_key])) : ?>
+                                                <input type="hidden" name="<?php echo esc_attr($field_key); ?>_listed[]" value="<?php echo esc_attr((string) $service_key); ?>">
+                                            <?php endif; ?>
+                                            <label for="<?php echo esc_attr($id); ?>">
+                                                <input type="checkbox" id="<?php echo esc_attr($id); ?>" disabled>
+                                                <?php echo esc_html($label); ?>
+                                                <span class="description"><?php esc_html_e('(hidden on the Sure As Ship settings page)', 'sure-as-ship-for-woocommerce'); ?></span>
+                                            </label>
+                                        <?php else : ?>
+                                            <input type="hidden" name="<?php echo esc_attr($field_key); ?>_listed[]" value="<?php echo esc_attr((string) $service_key); ?>">
+                                            <label for="<?php echo esc_attr($id); ?>">
+                                                <input type="checkbox" id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($field_key); ?>_offered[]" value="<?php echo esc_attr((string) $service_key); ?>" <?php checked(!isset($saved[$service_key])); ?>>
+                                                <?php echo esc_html($label); ?>
+                                            </label>
+                                        <?php endif; ?>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                        </fieldset>
+                    <?php endforeach; ?>
+                </div>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * Carriers as checkboxes (store-wide "Enabled Carriers" and a zone's "Carriers in This
+     * Zone"), for the same reason as the services: the zone popup draws a multiselect as a
+     * plain list. Saved as the list of carrier codes, as the multiselect was.
+     */
+    public function generate_carrier_checkboxes_html($key, $data) {
+        $field_key = $this->get_field_key($key);
+        $saved = array_map('strval', (array) $this->get_option($key, []));
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
+            <td class="forminp">
+                <fieldset class="sureasship-carriers" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description">
+                    <?php foreach (self::carrier_options() as $code => $name) : $id = $field_key . '_' . $code; ?>
+                        <label for="<?php echo esc_attr($id); ?>">
+                            <input type="checkbox" id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($field_key); ?>[]" value="<?php echo esc_attr($code); ?>" <?php checked(in_array($code, $saved, true)); ?>>
+                            <?php echo esc_html($name); ?>
+                        </label><br>
+                    <?php endforeach; ?>
+                    <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo wp_kses_post((string) ($data['description'] ?? '')); ?></p>
+                </fieldset>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /** The ticked carriers, known codes only. */
+    public function validate_carrier_checkboxes_field($key, $value) {
+        $codes = is_array($value) ? array_map(static fn($v) => sanitize_key((string) $v), $value) : [];
+        return array_values(array_intersect(array_keys(self::carrier_options()), $codes));
+    }
+
+    /**
+     * What a zone takes from the settings page, said at the top of the zone's settings: the
+     * carriers, and what is hidden. Read from the saved settings alone, as WooCommerce draws
+     * this on every checkout quote.
+     */
+    public function generate_zone_inherits_html($key, $data) {
+        $settings = is_array($this->settings) ? $this->settings : [];
+        $names = self::carrier_options();
+        $carriers = array_values(array_intersect_key($names, array_flip(array_map('strval', (array) ($settings['carriers'] ?? ['canadapost'])))));
+        $parts = [
+            $carriers !== []
+                /* translators: %s: list of carrier names */
+                ? sprintf(__('carriers %s', 'sure-as-ship-for-woocommerce'), implode(', ', $carriers))
+                : __('every carrier on your account', 'sure-as-ship-for-woocommerce'),
+        ];
+        if (($settings['hide_untracked'] ?? 'no') === 'yes') {
+            $parts[] = __('services with no tracking hidden', 'sure-as-ship-for-woocommerce');
         }
-        return $this->generate_multiselect_html($key, $data);
+        $hidden = count(self::service_keys($settings['hidden_services'] ?? []));
+        if ($hidden > 0) {
+            /* translators: %d: number of services hidden on the settings page */
+            $parts[] = sprintf(_n('%d service hidden', '%d services hidden', $hidden, 'sure-as-ship-for-woocommerce'), $hidden);
+        }
+        /* translators: %s: the settings page's choice and maximum, e.g. "a range of carriers, at most 4" */
+        $parts[] = sprintf(__('options: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice(self::rate_choice_from($settings), true));
+        $settings_url = admin_url('admin.php?page=wc-settings&tab=shipping&section=sureasship');
+        $text = sprintf(
+            /* translators: 1: URL of the settings page, 2: what the settings page sets, e.g. "carriers Canada Post, UPS; 2 services hidden" */
+            __('This zone uses the <a href="%1$s">Sure As Ship settings page</a>: %2$s. Below, it can use its own carriers, hide more services and choose its own options. Leave them as they are to use the settings page alone.', 'sure-as-ship-for-woocommerce'),
+            esc_url($settings_url),
+            esc_html(implode('; ', $parts))
+        );
+        return '<tr valign="top"><td colspan="2" class="forminp sureasship-zone-inherits"><p>' . wp_kses_post($text) . '</p></td></tr>';
+    }
+
+    /** The line has no value to save. */
+    public function validate_zone_inherits_field($key, $value) {
+        return '';
+    }
+
+    /**
+     * On the settings page, which zones have choices of their own, each linked to its zone,
+     * so a merchant sees where the defaults are not the whole story.
+     */
+    public function generate_zone_overview_html($key, $data) {
+        $lines = [];
+        $zones = WC_Shipping_Zones::get_zones();
+        $rest = new WC_Shipping_Zone(0);
+        $zones[] = ['id' => 0, 'zone_name' => $rest->get_zone_name(), 'shipping_methods' => $rest->get_shipping_methods()];
+        foreach ($zones as $zone) {
+            $zone_id = (int) ($zone['id'] ?? $zone['zone_id'] ?? 0);
+            foreach ((array) ($zone['shipping_methods'] ?? []) as $method) {
+                if (!$method instanceof self || !$method->is_enabled()) {
+                    continue;
+                }
+                $parts = [];
+                $carriers = array_values(array_intersect_key(self::carrier_options(), array_flip(array_map('strval', (array) $method->get_instance_option('zone_carriers', [])))));
+                if ($carriers !== []) {
+                    /* translators: %s: list of carrier names */
+                    $parts[] = sprintf(__('its own carriers: %s', 'sure-as-ship-for-woocommerce'), implode(', ', $carriers));
+                }
+                if ($method->get_instance_option('zone_hide_untracked', 'no') === 'yes') {
+                    $parts[] = __('services with no tracking hidden', 'sure-as-ship-for-woocommerce');
+                }
+                $hidden = count(self::service_keys($method->get_instance_option('zone_hidden_services', [])));
+                if ($hidden > 0) {
+                    /* translators: %d: number of services the zone hides */
+                    $parts[] = sprintf(_n('%d more service hidden', '%d more services hidden', $hidden, 'sure-as-ship-for-woocommerce'), $hidden);
+                }
+                if ((string) $method->get_instance_option('zone_rate_choice', '') !== '' || is_numeric($method->get_instance_option('zone_max_rates', ''))) {
+                    /* translators: %s: the zone's choice and maximum, e.g. "one per carrier, at most 3" */
+                    $parts[] = sprintf(__('its own options: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice($method->rate_choice_in_effect(), true));
+                }
+                if ($parts !== []) {
+                    $url = admin_url('admin.php?page=wc-settings&tab=shipping&zone_id=' . $zone_id);
+                    $lines[] = '<li><a href="' . esc_url($url) . '">' . esc_html((string) ($zone['zone_name'] ?? '')) . '</a>: ' . esc_html(implode('; ', $parts)) . '</li>';
+                }
+            }
+        }
+        $intro = $lines === []
+            ? esc_html__('No shipping zone has its own carriers, hidden services or options, so these apply everywhere.', 'sure-as-ship-for-woocommerce')
+            : esc_html__('These zones have their own choices as well:', 'sure-as-ship-for-woocommerce');
+        return '<tr valign="top"><th scope="row" class="titledesc">' . esc_html((string) ($data['title'] ?? '')) . '</th><td class="forminp sureasship-zone-overview"><p>' . $intro . '</p>' . ($lines !== [] ? '<ul>' . implode('', $lines) . '</ul>' : '') . '</td></tr>';
+    }
+
+    /** The overview has no value to save. */
+    public function validate_zone_overview_field($key, $value) {
+        return '';
     }
 
     /**
@@ -658,9 +1203,20 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         return $page === 'wc-settings' && $tab === 'shipping';
     }
 
-    /** Saved as a list of service keys, as a multiselect is. */
+    /**
+     * Saved as the list of hidden service keys: every service drawn (the "_listed" inputs)
+     * that was not ticked. A post without the drawn list (a 2.0.21 form, or a script) is a
+     * list of hidden keys, as before.
+     */
     public function validate_service_multiselect_field($key, $value) {
-        return $this->validate_multiselect_field($key, $value);
+        $post = $this->get_post_data();
+        $field_key = $this->get_field_key($key);
+        if (isset($post[$field_key . '_listed'])) {
+            $listed = self::service_keys(wc_clean(wp_unslash((array) $post[$field_key . '_listed'])));
+            $offered = self::service_keys(wc_clean(wp_unslash((array) ($post[$field_key . '_offered'] ?? []))));
+            return array_values(array_unique(array_diff($listed, $offered)));
+        }
+        return is_array($value) ? self::service_keys(wc_clean(wp_unslash($value))) : [];
     }
 
     /**
@@ -1912,8 +2468,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         $rates = array_values($rates);
 
         $enabled_carriers = $this->get_enabled_carriers();
-        $rate_display = $this->get_option('rate_display', 'all');
-        $max_rates = intval($this->get_option('max_rates', 5));
+        $rate_choice = $this->rate_choice_in_effect();
         $show_delivery = $this->get_option('show_delivery_time', 'yes') === 'yes';
         $show_carrier = $this->get_option('show_carrier_logo', 'yes') === 'yes';
         $handling_fee = floatval($this->get_option('handling_fee', 0));
@@ -1979,17 +2534,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         // own, as the Shopify checkout does. The order keeps which one, and books it.
         $rates = self::one_line_per_service($rates);
 
-        // Apply rate display filter
-        $rates = match($rate_display) {
-            'cheapest' => array_slice($rates, 0, 1),
-            'cheapest_per_carrier' => $this->get_cheapest_per_carrier($rates),
-            default => $rates,
-        };
-
-        // Apply max rates limit (after other filters, rates already sorted by price)
-        if ($max_rates > 0 && count($rates) > $max_rates) {
-            $rates = array_slice($rates, 0, $max_rates);
-        }
+        // Which options the shopper sees, and how many (after the filters above, from the
+        // price-sorted list, which it keeps in that order).
+        $rates = self::select_rates($rates, $rate_choice['choice'], $rate_choice['max']);
 
         foreach ($rates as $rate) {
             // Build label
@@ -2068,20 +2615,6 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             }
         }
         return array_values($kept);
-    }
-
-    /**
-     * Get cheapest rate per carrier (input already sorted by customer price)
-     */
-    private function get_cheapest_per_carrier(array $rates): array {
-        $per_carrier = [];
-        foreach ($rates as $rate) {
-            $carrier = $rate['courier_code'];
-            if (!isset($per_carrier[$carrier])) {
-                $per_carrier[$carrier] = $rate;
-            }
-        }
-        return array_values($per_carrier);
     }
 
     /**

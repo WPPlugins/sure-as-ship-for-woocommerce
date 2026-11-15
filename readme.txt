@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.21
+Stable tag: 2.0.22
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -69,11 +69,19 @@ Yes. Rates and labels come from your Sure As Ship account, and shipments are bil
 
 = Which carriers are supported? =
 
-Canada Post, FedEx, UPS and Purolator. Choose which ones to quote under Enabled Carriers.
+Canada Post, FedEx, UPS and Purolator. Tick the ones to quote under Enabled Carriers.
 
 = Can I offer only some services, or different carriers in each shipping zone? =
 
-Yes. Tick "Hide Services With No Tracking" to never offer a service that has no tracking number (Canada Post's Small Packet services), and pick any other service to leave out under Hidden Services. Each shipping zone's Sure As Ship settings can also choose its own carriers and hide more services there, for example Canada Post only to the US and Europe, and more carriers in Canada. Hidden services are left out before "Show only cheapest rate" and the maximum number of rates apply.
+Yes. Under "Carriers and Services: Defaults for Every Zone", tick "Hide Services With No Tracking" to never offer a service that has no tracking number (Canada Post's Small Packet services), and untick any other service under Services to Offer. Each shipping zone's Sure As Ship settings can also use its own carriers and hide more services there, for example Canada Post only to the US and Europe, and more carriers in Canada. The settings page lists the zones that have their own choices, and each zone says what it takes from the settings page. Hidden services are left out before the options shoppers see are chosen.
+
+= How do I choose which options shoppers see? =
+
+Under "Which options should shoppers see?", choose the cheapest options from any carrier, a range of carriers (each carrier's cheapest option first, then the next cheapest), one per carrier, or the cheapest and the fastest (the option that arrives soonest), and set "Maximum Options to Show" (0 means no limit). The example under it shows what shoppers would see from made-up prices as you change them. Each shipping zone can make its own choice, or use the settings page's. Shoppers always see the options cheapest first.
+
+= Can I change the tracking email? =
+
+Yes. When a shipment is booked, the customer gets the "Order shipped (Sure As Ship)" email. Under WooCommerce > Settings > Emails you can switch it off or change its subject, heading and message, with placeholders such as {carrier} and {tracking_number}. To change its layout, copy templates/emails/sureasship-order-shipped.php from the plugin to woocommerce/emails/ in your theme. The tracking number is also added to the Completed order email unless you untick "Tracking in Order Emails".
 
 = Does it work with the block checkout? =
 
@@ -123,6 +131,14 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.22 =
+* New: The tracking email is its own email, "Order shipped (Sure As Ship)", under WooCommerce > Settings > Emails. Switch it off there, or change its subject, heading and message, with placeholders such as {carrier} and {tracking_number}; a theme can override its template. It replaces the customer note that carried the tracking number, whose subject never said the order had shipped, so the customer still gets one email per booking, and the order notes say whether it went
+* New: "Which options should shoppers see?" chooses the cheapest options from any carrier, a range of carriers (each carrier's cheapest option first, then the next cheapest), one per carrier, or the cheapest and the fastest, with "Maximum Options to Show". An example with made-up prices shows what shoppers would see as you change them. It replaces "Rate Display", and your store keeps showing exactly what it showed before
+* New: Each shipping zone can choose its own options and maximum, for example a range of carriers in Canada and just the cheapest option to the US
+* Changed: Carriers and services are checkboxes, grouped by carrier with "Tick all" and "Untick all", on the settings page and in each shipping zone. Choosing several no longer needs Command or Ctrl held down, and a missed click no longer drops your earlier choices
+* Changed: The settings page's carrier and service choices are the defaults for every zone, and the page lists the zones that have their own. Each zone's settings say what they take from the settings page, and a service hidden there shows as locked in the zone
+* Changed: "Tracking Email" is now "Tracking in Order Emails" and adds the tracking number to the Completed order email. If you had it off, the new Order shipped email starts off too
 
 = 2.0.21 =
 * New: "Hide Services With No Tracking" never offers a service that has no tracking number (Canada Post's Small Packet services), and "Hidden Services" leaves out any service you choose. Both are left out before "Show only cheapest rate" and the maximum number of rates, so the cheapest option shown is one you offer
@@ -288,6 +304,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.22 =
+The tracking email becomes its own "Order shipped" email you can edit, carriers and services are checkboxes, and you choose which options shoppers see (the cheapest, a range of carriers, one per carrier, or the cheapest and the fastest), store-wide or per zone.
 
 = 2.0.21 =
 Hide services with no tracking or any service you choose, and choose carriers and hidden services for each shipping zone.

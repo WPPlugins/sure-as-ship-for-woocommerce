@@ -1116,3 +1116,59 @@
 .sureasship-toggle-breakdown.button-link {
     text-decoration: none;
 }
+
+/* Which options shoppers see: radio buttons with their hints, and the worked example. */
+.sureasship-rate-choice p {
+    margin: 0 0 8px;
+}
+
+.sureasship-rate-choice-hint {
+    display: block;
+    margin-left: 24px;
+}
+
+.sureasship-rate-example {
+    max-width: 640px;
+}
+
+/* Carriers and services as checkboxes, a carrier per group. */
+.sureasship-service-group {
+    border: 1px solid #dcdcde;
+    margin: 0 0 12px;
+    max-width: 640px;
+    padding: 4px 12px 8px;
+}
+
+.sureasship-service-group legend {
+    font-weight: 600;
+    padding: 0 4px;
+}
+
+.sureasship-service-group-actions {
+    margin: 0 0 4px;
+}
+
+.sureasship-service-group-actions .button-link + .button-link {
+    margin-left: 12px;
+}
+
+.sureasship-service-list {
+    columns: 2 260px;
+    margin: 0;
+}
+
+.sureasship-service-list li {
+    break-inside: avoid;
+    margin-bottom: 4px;
+}
+
+.sureasship-carriers label {
+    display: inline-block;
+    margin-bottom: 4px;
+}
+
+.sureasship-zone-inherits p,
+.sureasship-zone-overview p {
+    margin-top: 0;
+    max-width: 640px;
+}

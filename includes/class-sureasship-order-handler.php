@@ -74,6 +74,24 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * The order note saying whether the Order shipped email went to the customer.
+     *
+     * @param string $outcome SureAsShip_Email_Order_Shipped::trigger_for()'s answer, or 'missing'
+     */
+    public static function shipped_email_note(string $outcome, string $tracking_number): string {
+        return match ($outcome) {
+            /* translators: %s: tracking number */
+            'sent' => sprintf(__('Order shipped email sent to the customer with tracking number %s.', 'sure-as-ship-for-woocommerce'), $tracking_number),
+            /* translators: %s: tracking number */
+            'disabled' => sprintf(__('The customer was not emailed tracking number %s: the "Order shipped (Sure As Ship)" email is turned off under WooCommerce > Settings > Emails.', 'sure-as-ship-for-woocommerce'), $tracking_number),
+            /* translators: %s: tracking number */
+            'no_recipient' => sprintf(__('The customer was not emailed tracking number %s: the order has no billing email address.', 'sure-as-ship-for-woocommerce'), $tracking_number),
+            /* translators: %s: tracking number */
+            default => sprintf(__('The Order shipped email with tracking number %s could not be sent. Check that your site can send email.', 'sure-as-ship-for-woocommerce'), $tracking_number),
+        };
+    }
+
+    /**
      * The booking's warnings (booking_warnings()), as shown on the order screen.
      */
     public const BOOKING_WARNINGS_META = '_sureasship_booking_warnings';
@@ -1333,18 +1351,19 @@ class SureAsShip_Order_Handler {
             ));
         }
 
-        $settings = get_option('woocommerce_sureasship_settings', []);
-        if ($tracking_number !== '' && $test_key && ($settings['notify_customer'] ?? 'yes') === 'yes') {
-            $order->add_order_note(__('Booked with a test API key, so the customer was not sent this sandbox tracking number. It tracks nothing. Book with your live key to ship this order.', 'sure-as-ship-for-woocommerce'));
-        } elseif ($tracking_number !== '' && ($settings['notify_customer'] ?? 'yes') === 'yes') {
-            $order->add_order_note(
-                $tracking_url !== ''
-                    /* translators: 1: carrier name, 2: tracking number, 3: tracking URL */
-                    ? sprintf(__('Your order has shipped with %1$s. Tracking number: %2$s. Track it here: %3$s', 'sure-as-ship-for-woocommerce'), $carrier_name, $tracking_number, $tracking_url)
-                    /* translators: 1: carrier name, 2: tracking number */
-                    : sprintf(__('Your order has shipped with %1$s. Tracking number: %2$s.', 'sure-as-ship-for-woocommerce'), $carrier_name, $tracking_number),
-                1
-            );
+        // The customer's tracking email is the "Order shipped" email (2.0.22; before, a
+        // customer note), switched on or off under WooCommerce > Settings > Emails. The
+        // order notes say whether it went, so a merchant never has to guess.
+        if ($tracking_number !== '') {
+            $shipped_email = SureAsShip_WooCommerce::shipped_email();
+            if ($test_key) {
+                if ($shipped_email !== null && $shipped_email->is_enabled()) {
+                    $order->add_order_note(__('Booked with a test API key, so the customer was not sent this sandbox tracking number. It tracks nothing. Book with your live key to ship this order.', 'sure-as-ship-for-woocommerce'));
+                }
+            } else {
+                $outcome = $shipped_email !== null ? $shipped_email->trigger_for($order, $tracking_url) : 'missing';
+                $order->add_order_note(self::shipped_email_note($outcome, $tracking_number));
+            }
         }
 
         foreach ($warnings as $warning) {

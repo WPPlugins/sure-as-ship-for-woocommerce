@@ -105,6 +105,102 @@
             $(document).on('click', '.sureasship-create-return-qr', this.createReturn.bind(this, 'qr'));
 
             $(document).on('click', '.sureasship-toggle-breakdown', this.toggleBreakdown.bind(this));
+
+            $(document).on('change input', '.sureasship-rate-choice input, input[id$="sureasship_max_rates"], input[id$="sureasship_zone_max_rates"]', this.redrawRateExample.bind(this));
+            $(document).on('click', '.sureasship-services-tick', this.tickServices.bind(this));
+        },
+
+        // Tick all or untick all of one carrier's services (a locked one stays as it is).
+        tickServices: function (e) {
+            var $button = $(e.currentTarget);
+            $button.closest('.sureasship-service-group')
+                .find('input[type="checkbox"]:not(:disabled)')
+                .prop('checked', String($button.data('tick')) === '1')
+                .trigger('change');
+        },
+
+        // ==================
+        // Settings: which options shoppers see
+        // ==================
+
+        // Redraw each worked example from the table the server worked out with checkout's
+        // own rule (select_rates), for the choice and maximum now on the page. In a zone, a
+        // blank choice or maximum is the settings page's (data-default-*).
+        redrawRateExample: function () {
+            $('.sureasship-rate-example').each(function () {
+                var $example = $(this);
+                var table = $example.data('table') || {};
+                var words = $example.data('words') || {};
+                var choice = $('input[name="' + $example.data('choice-name') + '"]:checked').val();
+                if (!choice) {
+                    choice = String($example.data('default-choice') || '');
+                }
+                var raw = $.trim(String($('#' + $example.data('max-id')).val() || ''));
+                var fallback = String($example.data('default-max'));
+                var max = parseInt(raw === '' && fallback !== '' && fallback !== 'undefined' ? fallback : raw, 10);
+                max = isNaN(max) || max < 0 ? 0 : Math.min(max, 20);
+                var shown = (table[choice] || {})[max];
+                if (!shown) {
+                    return;
+                }
+                var lines = words.lines || [];
+                var seen = [];
+                var hidden = [];
+                $.each(lines, function (index, line) {
+                    (shown.indexOf(index) !== -1 ? seen : hidden).push(line);
+                });
+                var text = format(words.seen, seen.length, lines.length) + ' ' + seen.join(', ') + '.';
+                if (hidden.length) {
+                    text += ' ' + words.hidden + ' ' + hidden.join(', ') + '.';
+                }
+                if ($example.text() !== text) {
+                    $example.text(text);
+                }
+            });
+        },
+
+        // Tick all or untick all of one carrier's services (a locked one stays as it is).
+        tickServices: function (e) {
+            var $button = $(e.currentTarget);
+            $button.closest('.sureasship-service-group')
+                .find('input[type="checkbox"]:not(:disabled)')
+                .prop('checked', String($button.data('tick')) === '1')
+                .trigger('change');
+        },
+
+        // ==================
+        // Settings: which options shoppers see
+        // ==================
+
+        // Redraw the worked example from the table the server worked out with checkout's
+        // own rule (select_rates), for the choice and maximum now on the page.
+        redrawRateExample: function () {
+            var $example = $('.sureasship-rate-example');
+            if (!$example.length) {
+                return;
+            }
+            var table = $example.data('table') || {};
+            var words = $example.data('words') || {};
+            var choice = $('input[name="' + $example.data('choice-name') + '"]:checked').val();
+            var max = parseInt($('#' + $example.data('max-id')).val(), 10);
+            max = isNaN(max) || max < 0 ? 0 : Math.min(max, 20);
+            var shown = (table[choice] || {})[max];
+            if (!shown) {
+                return;
+            }
+            var lines = words.lines || [];
+            var seen = [];
+            var hidden = [];
+            $.each(lines, function (index, line) {
+                (shown.indexOf(index) !== -1 ? seen : hidden).push(line);
+            });
+            var text = format(words.seen, seen.length, lines.length) + ' ' + seen.join(', ') + '.';
+            if (hidden.length) {
+                text += ' ' + words.hidden + ' ' + hidden.join(', ') + '.';
+            }
+            if ($example.text() !== text) {
+                $example.text(text);
+            }
         },
 
         post: function (action, data) {

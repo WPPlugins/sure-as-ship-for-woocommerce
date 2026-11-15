@@ -91,6 +91,8 @@ final class SureAsShip_WooCommerce {
         // Initialize API client
         $this->api = new SureAsShip_API();
 
+        $this->maybe_upgrade_settings();
+
         // Register shipping method
         add_filter('woocommerce_shipping_methods', [$this, 'register_shipping_method']);
 
@@ -119,7 +121,11 @@ final class SureAsShip_WooCommerce {
         add_action('woocommerce_product_options_shipping', [$this, 'render_product_customs_fields']);
         add_action('woocommerce_admin_process_product_object', [$this, 'save_product_customs_fields']);
 
-        // Add tracking info to emails
+        // The customer's "Order shipped" email (WooCommerce > Settings > Emails), sent at
+        // booking; and the tracking number in the Processing/Completed emails.
+        add_filter('woocommerce_email_classes', [$this, 'register_emails']);
+        add_filter('woocommerce_email_preview_placeholders', [$this, 'shipped_email_preview_placeholders'], 10, 2);
+        add_filter('woocommerce_prepare_email_for_preview', [$this, 'prepare_shipped_email_preview']);
         add_action('woocommerce_email_after_order_table', [$this, 'add_tracking_to_email'], 10, 4);
 
         // Add tracking info to order details
@@ -153,6 +159,86 @@ final class SureAsShip_WooCommerce {
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-shipping-method.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-order-handler.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-catalog-export.php';
+    }
+
+    /** The version whose settings changes have been applied to this store. */
+    public const SETTINGS_VERSION_OPTION = 'sureasship_settings_version';
+
+    /**
+     * Carry a store's settings forward once per release that changes their meaning, so an
+     * update never changes what the store's shoppers see or are sent.
+     *
+     * 2.0.22: "Rate Display" (all / cheapest / cheapest per carrier) became "Which options
+     * should shoppers see?" (rate_choice), with "cheapest only" as the cheapest options and
+     * a maximum of 1. And the tracking email became its own "Order shipped" email: a store
+     * that had "Tracking Email" off gets that email switched off, as its customers were
+     * sent no tracking email before.
+     */
+    private function maybe_upgrade_settings(): void {
+        $done = (string) get_option(self::SETTINGS_VERSION_OPTION, '0');
+        if (version_compare($done, '2.0.22', '>=')) {
+            return;
+        }
+        $settings = get_option('woocommerce_sureasship_settings');
+        if (is_array($settings)) {
+            if (!isset($settings['rate_choice'])) {
+                $carried = SureAsShip_Shipping_Method::rate_choice_from($settings);
+                $settings['rate_choice'] = $carried['choice'];
+                $settings['max_rates'] = (string) $carried['max'];
+                update_option('woocommerce_sureasship_settings', $settings, true);
+            }
+            // The email's class loads only with WooCommerce's mailer, so its option name is spelled out.
+            $shipped_key = 'woocommerce_sureasship_order_shipped_settings';
+            if (($settings['notify_customer'] ?? 'yes') === 'no' && get_option($shipped_key) === false) {
+                update_option($shipped_key, ['enabled' => 'no']);
+            }
+        }
+        update_option(self::SETTINGS_VERSION_OPTION, SUREASSHIP_VERSION, true);
+    }
+
+    /**
+     * @param array<string, WC_Email> $emails
+     * @return array<string, WC_Email>
+     */
+    public function register_emails($emails) {
+        if (!class_exists('SureAsShip_Email_Order_Shipped')) {
+            require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-email-order-shipped.php';
+        }
+        $emails['SureAsShip_Email_Order_Shipped'] = new SureAsShip_Email_Order_Shipped();
+        return $emails;
+    }
+
+    /** The Order shipped email, as WooCommerce's mailer holds it, or null. */
+    public static function shipped_email(): ?SureAsShip_Email_Order_Shipped {
+        $emails = WC()->mailer()->get_emails();
+        $email = $emails['SureAsShip_Email_Order_Shipped'] ?? null;
+        return $email instanceof SureAsShip_Email_Order_Shipped ? $email : null;
+    }
+
+    /**
+     * WooCommerce's email preview uses a made-up order with no shipment: show a made-up
+     * carrier and tracking number in the Order shipped email's placeholders.
+     *
+     * @param array<string, string> $placeholders
+     * @return array<string, string>
+     */
+    public function shipped_email_preview_placeholders($placeholders, $email_type) {
+        if ($email_type !== 'SureAsShip_Email_Order_Shipped' || !is_array($placeholders)) {
+            return $placeholders;
+        }
+        return array_merge($placeholders, [
+            '{carrier}' => __('Canada Post', 'sure-as-ship-for-woocommerce'),
+            '{service}' => __('Expedited Parcel', 'sure-as-ship-for-woocommerce'),
+            '{tracking_number}' => '1234567890123456',
+        ]);
+    }
+
+    /** @param WC_Email $email */
+    public function prepare_shipped_email_preview($email) {
+        if ($email instanceof SureAsShip_Email_Order_Shipped) {
+            $email->tracking_url = 'https://www.canadapost-postescanada.ca/track-reperage/en#/search?searchFor=1234567890123456';
+        }
+        return $email;
     }
 
     /**

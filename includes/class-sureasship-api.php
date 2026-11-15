@@ -581,6 +581,67 @@ class SureAsShip_API {
     }
 
     /**
+     * Every service the account can be quoted, from GET /services (hub
+     * CarrierServiceCatalog), for the lists of services a merchant can hide. Kept for 12
+     * hours once it loads; a failure is not kept, so the next page load asks again.
+     *
+     * WooCommerce draws every zone method's settings on each checkout quote too
+     * (WC_Shipping_Zone::get_shipping_methods sets settings_html), so only a caller
+     * that shows the list to the merchant passes $fetch; any other gets the kept list
+     * or 'not_loaded', and checkout never waits on this call.
+     *
+     * @return array<int, array{carrier: string, carrier_name: string, service_code: string, name: string, tracked: bool, lanes: string[]}>|WP_Error
+     */
+    public function get_services(bool $fetch = true) {
+        if (!$this->is_configured()) {
+            return new WP_Error('not_configured', __('API key not configured.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        $cache_key = 'sureasship_services_' . $this->key_fingerprint();
+        $cached = get_transient($cache_key);
+        if (is_array($cached) && $cached !== []) {
+            return $cached;
+        }
+        if (!$fetch) {
+            return new WP_Error('not_loaded', __('The service list has not been loaded.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        $response = $this->request('GET', '/services', [], 10);
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $services = [];
+        foreach ((array) ($response['services'] ?? []) as $service) {
+            if (!is_array($service)) {
+                continue;
+            }
+            $carrier = strtolower(trim((string) ($service['carrier'] ?? '')));
+            $code = trim((string) ($service['service_code'] ?? ''));
+            if ($carrier === '' || $code === '') {
+                continue;
+            }
+            $name = trim((string) ($service['name'] ?? ''));
+            $carrier_name = trim((string) ($service['carrier_name'] ?? ''));
+            $services[] = [
+                'carrier' => $carrier,
+                'carrier_name' => $carrier_name !== '' ? $carrier_name : $this->get_carrier_display_name($carrier),
+                'service_code' => $code,
+                'name' => $name !== '' ? $name : $code,
+                'tracked' => ($service['tracked'] ?? true) !== false,
+                // Where it goes from Canada: domestic, us, international (hub LanePolicy).
+                'lanes' => array_values(array_intersect(['domestic', 'us', 'international'], array_map('strval', (array) ($service['lanes'] ?? [])))),
+            ];
+        }
+        if ($services === []) {
+            return new WP_Error('no_services', __('Sure As Ship sent no services', 'sure-as-ship-for-woocommerce'));
+        }
+
+        set_transient($cache_key, $services, 12 * HOUR_IN_SECONDS);
+        return $services;
+    }
+
+    /**
      * Test connection and fetch profile data
      * Returns profile data if available, otherwise just connection status
      *
@@ -760,6 +821,9 @@ class SureAsShip_API {
                 // Billing currency of the account. Older API versions omit it; the
                 // shipping method treats a missing currency as "unknown", not CAD.
                 'currency' => isset($rate['currency']) ? strtoupper((string) $rate['currency']) : '',
+                // False for a service with no tracking number (Canada Post Small Packet; hub
+                // ServiceTracking). A rate that does not say is tracked, as in the Book dialog.
+                'tracked' => ($rate['tracked'] ?? true) !== false,
                 'transit_days' => $rate['transit_days'] ?? null,
                 // Carrier's real (cutoff/timezone/holiday-aware) delivery + ship dates,
                 // when the API surfaced them, so the checkout label shows the actual

@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.20
+Stable tag: 2.0.21
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -71,6 +71,10 @@ Yes. Rates and labels come from your Sure As Ship account, and shipments are bil
 
 Canada Post, FedEx, UPS and Purolator. Choose which ones to quote under Enabled Carriers.
 
+= Can I offer only some services, or different carriers in each shipping zone? =
+
+Yes. Tick "Hide Services With No Tracking" to never offer a service that has no tracking number (Canada Post's Small Packet services), and pick any other service to leave out under Hidden Services. Each shipping zone's Sure As Ship settings can also choose its own carriers and hide more services there, for example Canada Post only to the US and Europe, and more carriers in Canada. Hidden services are left out before "Show only cheapest rate" and the maximum number of rates apply.
+
 = Does it work with the block checkout? =
 
 Yes. Rates appear in both the Cart and Checkout blocks and the classic checkout.
@@ -119,6 +123,11 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.21 =
+* New: "Hide Services With No Tracking" never offers a service that has no tracking number (Canada Post's Small Packet services), and "Hidden Services" leaves out any service you choose. Both are left out before "Show only cheapest rate" and the maximum number of rates, so the cheapest option shown is one you offer
+* New: Each shipping zone's Sure As Ship settings can choose its own carriers and hide more services there, for example Canada Post only to the US and Europe, and more carriers in Canada
+* Changed: The order screen's Book dialog and auto-book quote the carriers of the order's shipping zone, and auto-book never books a service you hid. The Book dialog still lists every service
 
 = 2.0.20 =
 * New: A store with its own Canada Post account also sees Sure As Ship's Canada Post rates. Checkout shows one option per service, the cheaper of the two (your own account's on a tie), and the order books the one the shopper chose. The Book dialog lists both and says whose account each is on
@@ -279,6 +288,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.21 =
+Hide services with no tracking or any service you choose, and choose carriers and hidden services for each shipping zone.
 
 = 2.0.20 =
 Stores with their own Canada Post account also see Sure As Ship's Canada Post rates. Test Connection says why booking is refused, test-key bookings no longer email a sandbox tracking number, and held-back labels say why.

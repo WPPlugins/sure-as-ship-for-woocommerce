@@ -469,6 +469,45 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * The Sure As Ship method whose settings checkout used for this order, so the order
+     * screen quotes the same carriers and skips the same hidden services: the zone method
+     * the shopper's rate came from, else the one in the zone that serves the shipping
+     * address, else the store-wide settings alone (a zone with no Sure As Ship method).
+     */
+    private function checkout_method_for(WC_Order $order): SureAsShip_Shipping_Method {
+        foreach ($order->get_shipping_methods() as $item) {
+            if ($item->get_method_id() === 'sureasship' && (int) $item->get_instance_id() > 0) {
+                $method = WC_Shipping_Zones::get_shipping_method((int) $item->get_instance_id());
+                if ($method instanceof SureAsShip_Shipping_Method) {
+                    return $method;
+                }
+            }
+        }
+
+        $shipping = $order->get_shipping_country() !== '';
+        $method = SureAsShip_Shipping_Method::for_destination([
+            'country' => $shipping ? $order->get_shipping_country() : $order->get_billing_country(),
+            'state' => $shipping ? $order->get_shipping_state() : $order->get_billing_state(),
+            'postcode' => $shipping ? $order->get_shipping_postcode() : $order->get_billing_postcode(),
+            'city' => $shipping ? $order->get_shipping_city() : $order->get_billing_city(),
+        ]);
+        return $method ?? new SureAsShip_Shipping_Method();
+    }
+
+    /**
+     * The rates checkout would have offered for this order: without the services the
+     * merchant hid there (store-wide, or in the order's zone). Auto-book and the Book
+     * dialog's first choice pick from these; the dialog still lists every rate.
+     *
+     * @param array<int, array<string, mixed>> $rates get_quote_for_order() rates
+     * @return array<int, array<string, mixed>>
+     */
+    private function offered_rates(WC_Order $order, array $rates): array {
+        $method = $this->checkout_method_for($order);
+        return array_values(array_filter($rates, static fn($rate) => !$method->hides_service($rate)));
+    }
+
+    /**
      * The phone number a booking sends for the customer (shipping, else billing).
      */
     private static function recipient_phone(WC_Order $order): string {
@@ -491,7 +530,7 @@ class SureAsShip_Order_Handler {
             return $quote;
         }
 
-        $rate = self::cheapest_tracked_rate($quote['rates'], self::recipient_phone($order) !== '');
+        $rate = self::cheapest_tracked_rate($this->offered_rates($order, $quote['rates']), self::recipient_phone($order) !== '');
         if ($rate === null) {
             return new WP_Error(
                 'no_tracked_service',
@@ -1715,9 +1754,10 @@ class SureAsShip_Order_Handler {
         ];
 
         // Same carriers as checkout: the dialog offered services from carriers the
-        // merchant had switched off (2026-09-13 QA).
-        $settings = get_option('woocommerce_sureasship_settings', []);
-        $carriers = is_array($settings) ? array_values(array_filter((array) ($settings['carriers'] ?? []))) : [];
+        // merchant had switched off (2026-09-13 QA). A zone can choose its own, so they
+        // are the carriers of the zone the order was quoted in (a shopper's FedEx pick in
+        // a zone that alone has FedEx must still be listed and bookable).
+        $carriers = $this->checkout_method_for($order)->get_enabled_carriers();
         if (!empty($carriers)) {
             $request_data['carriers'] = $carriers;
         }
@@ -1804,7 +1844,7 @@ class SureAsShip_Order_Handler {
 
         $chosen = $this->get_order_rate_data($order);
         $selected = $chosen ? self::customer_choice($formatted_rates, $chosen) : null;
-        $selected = $selected ?? self::cheapest_tracked_rate($formatted_rates, self::recipient_phone($order) !== '');
+        $selected = $selected ?? self::cheapest_tracked_rate($this->offered_rates($order, $formatted_rates), self::recipient_phone($order) !== '');
 
         $total_weight = 0.0;
         foreach ($items as $pkg) {

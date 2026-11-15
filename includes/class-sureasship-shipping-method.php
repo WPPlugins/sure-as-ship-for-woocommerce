@@ -128,7 +128,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'type' => 'text',
                 'description' => sprintf(
                     /* translators: %s: URL of the Sure As Ship store-wide settings page */
-                    __('Title shown to customers at checkout. API key, origins, carriers and booking are set on the <a href="%s">Sure As Ship settings page</a>.', 'sure-as-ship-for-woocommerce'),
+                    __('Title shown to customers at checkout. API key, origins, carriers and booking are set on the <a href="%s">Sure As Ship settings page</a>. The fields below narrow the carriers and services for this zone.', 'sure-as-ship-for-woocommerce'),
                     esc_url($settings_url)
                 ),
                 'default' => __('Shipping', 'sure-as-ship-for-woocommerce'),
@@ -142,6 +142,32 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     'taxable' => __('Taxable', 'sure-as-ship-for-woocommerce'),
                     'none' => __('None', 'sure-as-ship-for-woocommerce'),
                 ],
+            ],
+            // A zone's own carriers and services (Blaine, 2026-11-14: Canada Post only to the
+            // US and the EU, more carriers in Canada). The keys differ from the store-wide
+            // ones on purpose: WooCommerce's get_option() reads an instance key first, so a
+            // zone field named "carriers" would hide the store-wide setting from this method.
+            'zone_carriers' => [
+                'title' => __('Carriers in This Zone', 'sure-as-ship-for-woocommerce'),
+                'type' => 'multiselect',
+                'class' => 'wc-enhanced-select',
+                'default' => [],
+                'options' => self::carrier_options(),
+                'description' => __('Leave empty to use the carriers on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'zone_hide_untracked' => [
+                'title' => __('Hide Services With No Tracking', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('In this zone, never offer a service that has no tracking number', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __('Adds to the setting on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'zone_hidden_services' => [
+                'title' => __('Hide These Services', 'sure-as-ship-for-woocommerce'),
+                'type' => 'service_multiselect',
+                'class' => 'wc-enhanced-select',
+                'default' => [],
+                'description' => __('Hidden in this zone as well as the services hidden on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
             ],
         ];
 
@@ -202,13 +228,22 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'type' => 'multiselect',
                 'class' => 'wc-enhanced-select',
                 'default' => ['canadapost'],
-                'options' => [
-                    'canadapost' => __('Canada Post', 'sure-as-ship-for-woocommerce'),
-                    'fedex' => __('FedEx', 'sure-as-ship-for-woocommerce'),
-                    'ups' => __('UPS', 'sure-as-ship-for-woocommerce'),
-                    'purolator' => __('Purolator', 'sure-as-ship-for-woocommerce'),
-                ],
-                'description' => __('Carriers to quote at checkout. Leave empty to quote every carrier on your account.', 'sure-as-ship-for-woocommerce'),
+                'options' => self::carrier_options(),
+                'description' => __('Carriers to quote at checkout. Leave empty to quote every carrier on your account. A shipping zone can choose its own carriers in its Sure As Ship settings.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'hide_untracked' => [
+                'title' => __('Hide Services With No Tracking', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Never offer a service that has no tracking number', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __("Canada Post's Small Packet services (USA Air, International Air and International Surface) come with no tracking number.", 'sure-as-ship-for-woocommerce'),
+            ],
+            'hidden_services' => [
+                'title' => __('Hidden Services', 'sure-as-ship-for-woocommerce'),
+                'type' => 'service_multiselect',
+                'class' => 'wc-enhanced-select',
+                'default' => [],
+                'description' => __("Services never offered at checkout. Leave empty to offer every service. Auto-book's cheapest tracked service skips them too; the order screen's Book dialog still lists every service.", 'sure-as-ship-for-woocommerce'),
             ],
             'rate_display' => [
                 'title' => __('Rate Display', 'sure-as-ship-for-woocommerce'),
@@ -523,6 +558,191 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     /** The panel has no value to save. */
     public function validate_catalog_export_field($key, $value) {
         return '';
+    }
+
+    /**
+     * The carriers a store or a zone can quote.
+     *
+     * @return array<string, string>
+     */
+    private static function carrier_options(): array {
+        return [
+            'canadapost' => __('Canada Post', 'sure-as-ship-for-woocommerce'),
+            'fedex' => __('FedEx', 'sure-as-ship-for-woocommerce'),
+            'ups' => __('UPS', 'sure-as-ship-for-woocommerce'),
+            'purolator' => __('Purolator', 'sure-as-ship-for-woocommerce'),
+        ];
+    }
+
+    /**
+     * A list of services to hide, grouped by carrier, from the hub's service list
+     * (GET /services). A saved service the list no longer has stays listed, so it can
+     * still be removed; when the list cannot be loaded, the saved choices are shown with
+     * the reason.
+     *
+     * WooCommerce also draws these settings whenever it loads a zone's methods: on every
+     * checkout quote, and on the order screen when the Book dialog finds the order's zone
+     * (see SureAsShip_API::get_services). So only a store manager on a shipping settings
+     * screen makes the call; anywhere else the kept list, or the saved choices alone, are
+     * drawn, and nobody waits on it.
+     */
+    public function generate_service_multiselect_html($key, $data) {
+        $saved = self::service_keys($this->get_option($key, []));
+        $services = $this->api->get_services(self::on_shipping_settings_screen());
+        $note = '';
+        if (is_wp_error($services) && $services->get_error_code() === 'not_loaded') {
+            $services = [];
+        } elseif (is_wp_error($services)) {
+            $note = $services->get_error_code() === 'not_configured'
+                ? __('Save your API key to see the service list.', 'sure-as-ship-for-woocommerce')
+                /* translators: %s: why the service list could not be loaded */
+                : sprintf(__('The service list could not be loaded: %s. Your saved choices are kept.', 'sure-as-ship-for-woocommerce'), rtrim($services->get_error_message(), '. '));
+            $services = [];
+        }
+
+        $lane_words = [
+            'domestic' => __('Canada', 'sure-as-ship-for-woocommerce'),
+            'us' => __('US', 'sure-as-ship-for-woocommerce'),
+            'international' => __('International', 'sure-as-ship-for-woocommerce'),
+        ];
+        $options = [];
+        $listed = [];
+        foreach ($services as $service) {
+            $parts = [];
+            foreach ($service['lanes'] as $lane) {
+                $parts[] = $lane_words[$lane];
+            }
+            if (!$service['tracked']) {
+                $parts[] = __('no tracking', 'sure-as-ship-for-woocommerce');
+            }
+            $label = $service['name'] . ($parts !== [] ? ' (' . implode(', ', $parts) . ')' : '');
+            $service_key = self::service_key($service['carrier'], $service['service_code']);
+            $options[$service['carrier_name']][$service_key] = $label;
+            $listed[$service_key] = true;
+        }
+        // With the list loaded, a saved service missing from it is one the carriers no longer
+        // offer; without the list, every saved choice is shown as it was saved.
+        $unlisted = $listed !== []
+            ? __('Not in the current service list', 'sure-as-ship-for-woocommerce')
+            : __('Saved choices', 'sure-as-ship-for-woocommerce');
+        foreach ($saved as $service_key) {
+            if (!isset($listed[$service_key])) {
+                $options[$unlisted][$service_key] = $service_key;
+            }
+        }
+
+        $data['type'] = 'multiselect';
+        $data['options'] = $options;
+        if ($note !== '') {
+            $data['description'] = trim((string) ($data['description'] ?? '') . ' ' . $note);
+        }
+        return $this->generate_multiselect_html($key, $data);
+    }
+
+    /**
+     * Whether a store manager is looking at WooCommerce's shipping settings: the Sure As
+     * Ship page, a zone's methods, or a zone method's settings being saved (WooCommerce
+     * draws them again in its answer).
+     */
+    private static function on_shipping_settings_screen(): bool {
+        if (!is_admin() || !current_user_can('manage_woocommerce')) {
+            return false;
+        }
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read only, to decide whether to load a list.
+        if (wp_doing_ajax()) {
+            return isset($_REQUEST['action']) && sanitize_key(wp_unslash($_REQUEST['action'])) === 'woocommerce_shipping_zone_methods_save_settings';
+        }
+        $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
+        $tab = isset($_GET['tab']) ? sanitize_key(wp_unslash($_GET['tab'])) : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
+        return $page === 'wc-settings' && $tab === 'shipping';
+    }
+
+    /** Saved as a list of service keys, as a multiselect is. */
+    public function validate_service_multiselect_field($key, $value) {
+        return $this->validate_multiselect_field($key, $value);
+    }
+
+    /**
+     * How a hidden service is saved: the carrier, lowercase, and the service code as
+     * the API sends them ("canadapost:INT.SP.AIR"). The code, never the name: FedEx
+     * names one service differently on each lane.
+     */
+    public static function service_key(string $carrier, string $service_code): string {
+        return strtolower(trim($carrier)) . ':' . trim($service_code);
+    }
+
+    /**
+     * A saved list of service keys, cleaned. Anything else (an empty setting is '') is none.
+     *
+     * @param mixed $value
+     * @return string[]
+     */
+    private static function service_keys($value): array {
+        if (!is_array($value)) {
+            return [];
+        }
+        return array_values(array_filter(array_map(static fn($v) => trim((string) $v), $value), static fn($v) => $v !== ''));
+    }
+
+    /**
+     * Whether the merchant has hidden this rate's service: it has no tracking number and
+     * services with none are hidden, or its service is on a hidden list.
+     *
+     * @param array<string, mixed> $rate A rate with courier_code, service_code and tracked
+     * @param array<string, true> $hidden Service keys (service_key) that are hidden
+     */
+    public static function is_hidden_service(array $rate, bool $hide_untracked, array $hidden): bool {
+        if ($hide_untracked && ($rate['tracked'] ?? true) === false) {
+            return true;
+        }
+        return isset($hidden[self::service_key((string) ($rate['courier_code'] ?? ''), (string) ($rate['service_code'] ?? ''))]);
+    }
+
+    /**
+     * What this method hides: the store-wide settings, plus this zone's own when the
+     * method is in a zone. A zone only ever adds to what is hidden store-wide.
+     *
+     * @return array{untracked: bool, services: array<string, true>}
+     */
+    private function get_service_filter(): array {
+        $untracked = $this->get_option('hide_untracked', 'no') === 'yes';
+        $hidden = self::service_keys($this->get_option('hidden_services', []));
+        if ($this->instance_id) {
+            $untracked = $untracked || $this->get_instance_option('zone_hide_untracked', 'no') === 'yes';
+            $hidden = array_merge($hidden, self::service_keys($this->get_instance_option('zone_hidden_services', [])));
+        }
+        return ['untracked' => $untracked, 'services' => array_fill_keys($hidden, true)];
+    }
+
+    /**
+     * Whether checkout through this method would leave this rate out (the order screen
+     * asks, so auto-book never books a service the merchant hid).
+     *
+     * @param array<string, mixed> $rate A rate with courier_code, service_code and tracked
+     */
+    public function hides_service(array $rate): bool {
+        $filter = $this->get_service_filter();
+        return self::is_hidden_service($rate, $filter['untracked'], $filter['services']);
+    }
+
+    /**
+     * The Sure As Ship method in the shipping zone that serves this address, or null when
+     * that zone offers none.
+     *
+     * @param array{country: string, state: string, postcode: string, city?: string} $destination
+     */
+    public static function for_destination(array $destination): ?self {
+        if (!class_exists('WC_Shipping_Zones')) {
+            return null;
+        }
+        $zone = WC_Shipping_Zones::get_zone_matching_package(['destination' => $destination]);
+        foreach ($zone->get_shipping_methods(true) as $method) {
+            if ($method instanceof self) {
+                return $method;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1626,11 +1846,19 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
-     * Carriers selected in settings. Empty means every carrier on the account.
+     * Carriers this method quotes: the zone's own when it chose some, else the store-wide
+     * selection. Empty means every carrier on the account.
      *
      * @return string[]
      */
-    private function get_enabled_carriers(): array {
+    public function get_enabled_carriers(): array {
+        if ($this->instance_id) {
+            $zone_carriers = $this->get_instance_option('zone_carriers', []);
+            $zone_carriers = is_array($zone_carriers) ? array_values(array_filter(array_map('strval', $zone_carriers))) : [];
+            if ($zone_carriers !== []) {
+                return $zone_carriers;
+            }
+        }
         $carriers = $this->get_option('carriers', []);
         return is_array($carriers) ? array_values(array_filter(array_map('strval', $carriers))) : [];
     }
@@ -1703,6 +1931,18 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $rates = array_filter($rates, static function ($rate) use ($enabled_carriers) {
                 return in_array(strtolower((string) $rate['courier_code']), $enabled_carriers, true);
             });
+        }
+
+        // Services the merchant never offers: one with no tracking number when those are
+        // hidden, and any on the store's or this zone's hidden list. Before "cheapest" and
+        // the maximum below, so those choose among the services on offer.
+        $filter = $this->get_service_filter();
+        if ($filter['untracked'] || $filter['services'] !== []) {
+            $offered = count($rates);
+            $rates = array_filter($rates, static fn($rate) => !self::is_hidden_service((array) $rate, $filter['untracked'], $filter['services']));
+            if ($offered > 0 && $rates === []) {
+                $this->log_warning('rates.all_hidden', sprintf('All %d rate(s) were for hidden services, so no Sure As Ship rate was shown.', $offered));
+            }
         }
 
         // A prepaid duty goes on its own untaxed line beside shipping (add_duty_fees), in
@@ -1976,8 +2216,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             strtolower(trim((string) ($dest['address_1'] ?? $dest['address'] ?? ''))),
             strtolower(trim((string) ($dest['address_2'] ?? ''))),
             (trim((string) ($dest['company'] ?? '')) !== '') ? 'biz' : 'res',
+            // The carriers asked for, which a zone can choose (so two zones never share a
+            // quote), and the plugin version, so an upgrade never serves rates cached in an
+            // older shape (one without the tracked flag the hidden-service filter reads).
+            SUREASSHIP_VERSION,
             wp_json_encode([
-                $settings['carriers'] ?? null,
+                $this->get_enabled_carriers(),
                 $settings['packing_method'] ?? null,
                 $settings['boxes'] ?? null,
                 $settings['default_weight'] ?? null,

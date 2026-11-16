@@ -772,19 +772,31 @@ class SureAsShip_Order_Handler {
      * Build the global carrier-pickup request from plugin settings, or null when
      * pickup is off. Sent for every carrier; the API schedules the stop and bills any
      * pickup fee to the merchant (reported as pickup_fee_cents on the booking).
+     *
+     * The pickup day counts from the ORDER, not from booking: the API takes the day the
+     * order ships with its handling time (the checkout estimate's own rule) from
+     * order_placed_at, and a day already past becomes the earliest pickup day. So an
+     * order booked by hand after packing is collected when its shoppers were told, not
+     * the handling time again after booking.
      */
-    private function build_pickup_request(array $from): ?array {
+    private function build_pickup_request(array $from, WC_Order $order): ?array {
         $s = get_option('woocommerce_sureasship_settings', []);
         if (($s['pickup_enabled'] ?? 'no') !== 'yes') {
             return null;
         }
-        return [
+        $pickup = [
             'enabled' => true,
             'address' => $from,
-            'delay_business_days' => max(0, (int) ($s['pickup_delay_days'] ?? 1)),
+            // The handling time is the pickup's delay too (Jeff 2026-11-16, "one setting").
+            'delay_business_days' => SureAsShip_Shipping_Method::handling_days(),
             'ready_time' => $s['pickup_ready_time'] ?? '09:00',
             'close_time' => $s['pickup_close_time'] ?? '17:00',
         ];
+        $placed = $order->get_date_created();
+        if ($placed !== null) {
+            $pickup['order_placed_at'] = $placed->format('c');
+        }
+        return $pickup;
     }
 
     /**
@@ -1082,7 +1094,7 @@ class SureAsShip_Order_Handler {
             // apply to every booking. Residential is classified by the API from the
             // delivery address, so it is not sent here.
             'options' => $this->build_accessorial_options(),
-            'pickup' => $this->build_pickup_request($from),
+            'pickup' => $this->build_pickup_request($from, $order),
             'reference' => $this->order_reference($order),
         ];
         // Whose account the chosen line is on ('SAS' ours, 'BYOC' the merchant's own): the

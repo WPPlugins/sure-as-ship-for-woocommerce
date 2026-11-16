@@ -173,24 +173,38 @@ final class SureAsShip_WooCommerce {
      * a maximum of 1. And the tracking email became its own "Order shipped" email: a store
      * that had "Tracking Email" off gets that email switched off, as its customers were
      * sent no tracking email before.
+     *
+     * 2.0.23: "Pickup Delay" became the store's Handling Time (Jeff 2026-11-16, "one
+     * setting"): a store with pickups on keeps its delay as its handling time, so its
+     * pickup day never moves; one with pickups off starts at 0 (handling_days_from).
      */
     private function maybe_upgrade_settings(): void {
         $done = (string) get_option(self::SETTINGS_VERSION_OPTION, '0');
-        if (version_compare($done, '2.0.22', '>=')) {
+        if (version_compare($done, '2.0.23', '>=')) {
             return;
         }
         $settings = get_option('woocommerce_sureasship_settings');
         if (is_array($settings)) {
+            $changed = false;
             if (!isset($settings['rate_choice'])) {
                 $carried = SureAsShip_Shipping_Method::rate_choice_from($settings);
                 $settings['rate_choice'] = $carried['choice'];
                 $settings['max_rates'] = (string) $carried['max'];
-                update_option('woocommerce_sureasship_settings', $settings, true);
+                $changed = true;
             }
-            // The email's class loads only with WooCommerce's mailer, so its option name is spelled out.
-            $shipped_key = 'woocommerce_sureasship_order_shipped_settings';
-            if (($settings['notify_customer'] ?? 'yes') === 'no' && get_option($shipped_key) === false) {
-                update_option($shipped_key, ['enabled' => 'no']);
+            if (version_compare($done, '2.0.22', '<')) {
+                // The email's class loads only with WooCommerce's mailer, so its option name is spelled out.
+                $shipped_key = 'woocommerce_sureasship_order_shipped_settings';
+                if (($settings['notify_customer'] ?? 'yes') === 'no' && get_option($shipped_key) === false) {
+                    update_option($shipped_key, ['enabled' => 'no']);
+                }
+            }
+            if (!array_key_exists('handling_days', $settings)) {
+                $settings['handling_days'] = (string) SureAsShip_Shipping_Method::handling_days_from($settings);
+                $changed = true;
+            }
+            if ($changed) {
+                update_option('woocommerce_sureasship_settings', $settings, true);
             }
         }
         update_option(self::SETTINGS_VERSION_OPTION, SUREASSHIP_VERSION, true);

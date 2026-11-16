@@ -739,6 +739,12 @@ class SureAsShip_API {
             // account also gets ours, as the website shows both (hub R4-G065-6).
             'rate_sources' => true,
         ];
+        // The store's handling time: the hub dates each delivery from the day the parcel
+        // ships, that many business days on. Sent only when set, so 0 asks what it always did.
+        $handling = SureAsShip_Shipping_Method::handling_days();
+        if ($handling > 0) {
+            $request_data['handling_days'] = $handling;
+        }
 
         // Cross-border: the cart's customs lines, so the API can quote the prepaid duties
         // the booking will charge (US, and Canada Post to the EU) and fold them into the price.
@@ -774,6 +780,10 @@ class SureAsShip_API {
             return [];
         }
         self::remember_account_currency($rate_data);
+        // The hub echoes the handling_days it dated the deliveries with; an older hub
+        // ignores it and dates them from today, so its dates are not shown (the label
+        // counts the handling time into the transit days instead).
+        $handling_in_dates = $handling > 0 && is_numeric($response['handling_days'] ?? null) && (int) $response['handling_days'] === $handling;
 
         // Normalize rates to internal format
         $rates = [];
@@ -830,6 +840,10 @@ class SureAsShip_API {
                 // date instead of a locally-fabricated one. Null => show the day count.
                 'estimated_delivery_date' => $rate['estimated_delivery_date'] ?? null,
                 'ship_date' => $rate['ship_date'] ?? null,
+                // The handling time asked for, and whether the dates above already count it
+                // (SureAsShip_Shipping_Method::delivery_estimate_label).
+                'handling_days' => $handling,
+                'handling_in_dates' => $handling_in_dates,
                 // Merchant-facing cost breakdown (cents), shown on the order screen.
                 'breakdown' => is_array($rate['breakdown'] ?? null) ? $rate['breakdown'] : null,
             ];

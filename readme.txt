@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.22
+Stable tag: 2.0.23
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -79,6 +79,10 @@ Yes. Under "Carriers and Services: Defaults for Every Zone", tick "Hide Services
 
 Under "Which options should shoppers see?", choose the cheapest options from any carrier, a range of carriers (each carrier's cheapest option first, then the next cheapest), one per carrier, or the cheapest and the fastest (the option that arrives soonest), and set "Maximum Options to Show" (0 means no limit). The example under it shows what shoppers would see from made-up prices as you change them. Each shipping zone can make its own choice, or use the settings page's. Shoppers always see the options cheapest first.
 
+= Can delivery estimates allow time to pack an order? =
+
+Yes. Set "Handling Time (business days)" to the business days you need to pack an order and get it to the carrier, from 0 to 10. Every delivery estimate shoppers see at checkout counts them, skipping weekends and holidays. With Carrier Pickup on, the pickup is booked for the day the order is ready, counted from when it was placed (this replaces the old "Pickup Delay" setting: a store with pickups on keeps its delay as its handling time). Prices don't change. The Book Shipment dialog still shows estimates from the day you book.
+
 = Can I change the tracking email? =
 
 Yes. When a shipment is booked, the customer gets the "Order shipped (Sure As Ship)" email. Under WooCommerce > Settings > Emails you can switch it off or change its subject, heading and message, with placeholders such as {carrier} and {tracking_number}. To change its layout, copy templates/emails/sureasship-order-shipped.php from the plugin to woocommerce/emails/ in your theme. The tracking number is also added to the Completed order email unless you untick "Tracking in Order Emails".
@@ -131,6 +135,10 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.23 =
+* New: "Handling Time (business days)", under Rate Display Settings, adds the business days you need to pack an order and get it to the carrier to every delivery estimate shoppers see at checkout. Weekends and holidays are skipped, and prices do not change. 0, the default, adds no time
+* Changed: A carrier pickup is booked for the day the Handling Time says the order is ready, counted from when the order was placed, so an order you book later is still collected that day, or on the next pickup day once it has passed. This replaces "Pickup Delay": a store with pickups on keeps its delay as its handling time
 
 = 2.0.22 =
 * New: The tracking email is its own email, "Order shipped (Sure As Ship)", under WooCommerce > Settings > Emails. Switch it off there, or change its subject, heading and message, with placeholders such as {carrier} and {tracking_number}; a theme can override its template. It replaces the customer note that carried the tracking number, whose subject never said the order had shipped, so the customer still gets one email per booking, and the order notes say whether it went
@@ -304,6 +312,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.23 =
+Add a handling time to every checkout delivery estimate. It also sets the carrier pickup day and replaces Pickup Delay; with pickups on, your delay carries over.
 
 = 2.0.22 =
 The tracking email becomes its own "Order shipped" email you can edit, carriers and services are checkboxes, and you choose which options shoppers see (the cheapest, a range of carriers, one per carrier, or the cheapest and the fastest), store-wide or per zone.

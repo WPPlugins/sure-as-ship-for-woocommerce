@@ -78,6 +78,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     /** The example's maximums run 0 to this, the most max_rates allows. */
     private const RATE_EXAMPLE_MAX = 20;
 
+    /** The most handling time (business days) the setting takes; the hub's /rates takes the same. */
+    public const HANDLING_DAYS_MAX = 10;
+
     /**
      * API client
      */
@@ -325,6 +328,21 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'label' => __('Display estimated delivery time with rates', 'sure-as-ship-for-woocommerce'),
                 'default' => 'yes',
             ],
+            // Blaine 2026-11-15 (Easyship had it): the days to pack and drop off. Sent as
+            // /rates handling_days, so the hub dates each carrier's delivery from the day
+            // the parcel ships (holidays and weekends skipped). The Book dialog and
+            // auto-book quote a parcel that is ready now. Jeff 2026-11-16, "one setting":
+            // it is also the carrier pickup's delay (the 2.0.22 "Pickup Delay", folded in
+            // by maybe_upgrade_settings), as the Shopify app's is.
+            'handling_days' => [
+                'title' => __('Handling Time (business days)', 'sure-as-ship-for-woocommerce'),
+                'type' => 'number',
+                'default' => '0',
+                // WooCommerce draws a default of '0' as an empty box (get_field_default).
+                'placeholder' => '0',
+                'custom_attributes' => ['min' => '0', 'max' => (string) self::HANDLING_DAYS_MAX, 'step' => '1'],
+                'description' => __('Business days you need to pack an order and get it to the carrier. They are added to every delivery estimate shoppers see at checkout, and a carrier pickup (see Carrier Pickup) is booked for the day the order is ready. Weekends and holidays are skipped. 0 adds no time.', 'sure-as-ship-for-woocommerce'),
+            ],
             'show_carrier_logo' => [
                 'title' => __('Show Carrier Name', 'sure-as-ship-for-woocommerce'),
                 'type' => 'checkbox',
@@ -451,20 +469,13 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'pickup_section_title' => [
                 'title' => __('Carrier Pickup', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'title',
-                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address, with Canada Post, FedEx, UPS or Purolator. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per carrier per day from each address (each carrier makes its own stop), never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address, with Canada Post, FedEx, UPS or Purolator. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per carrier per day from each address (each carrier makes its own stop), never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free. The pickup is booked for the day your Handling Time (under Rate Display Settings) says the order is ready, counted from when it was placed, so an order you book later is still collected that day, or on the next pickup day once it has passed.', 'sure-as-ship-for-woocommerce'),
             ],
             'pickup_enabled' => [
                 'title' => __('Enable Pickup', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'checkbox',
                 'label' => __('Schedule a carrier pickup for every shipment', 'sure-as-ship-for-woocommerce'),
                 'default' => 'no',
-            ],
-            'pickup_delay_days' => [
-                'title' => __('Pickup Delay (business days)', 'sure-as-ship-for-woocommerce'),
-                'type'  => 'number',
-                'default' => '1',
-                'custom_attributes' => ['min' => '0', 'max' => '30', 'step' => '1'],
-                'description' => __('Business days after the order before the pickup is scheduled. 0 = same business day, 1 = next business day. Weekends and holidays are skipped.', 'sure-as-ship-for-woocommerce'),
             ],
             'pickup_ready_time' => [
                 'title' => __('Pickup Ready Time', 'sure-as-ship-for-woocommerce'),
@@ -861,6 +872,43 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             return $value;
         }
         return $key === 'zone_rate_choice' ? '' : self::RATE_CHOICE_CHEAPEST;
+    }
+
+    /** Handling time: a whole number of business days, 0 to HANDLING_DAYS_MAX. */
+    public function validate_handling_days_field($key, $value) {
+        return (string) self::clamp_handling_days($value);
+    }
+
+    /** @param mixed $value */
+    private static function clamp_handling_days($value): int {
+        return is_numeric($value) ? min(self::HANDLING_DAYS_MAX, max(0, (int) $value)) : 0;
+    }
+
+    /**
+     * The store's handling time, in business days (the settings page's; a zone has none of
+     * its own). What checkout's /rates sends as handling_days and a booking's pickup as
+     * delay_business_days.
+     */
+    public static function handling_days(): int {
+        $s = get_option('woocommerce_sureasship_settings', []);
+        return self::handling_days_from(is_array($s) ? $s : []);
+    }
+
+    /**
+     * Settings saved before handling time existed carry the 2.0.22 "Pickup Delay" instead:
+     * with pickups on, that delay (default 1) is the store's handling time, so its pickup
+     * day never moves; with pickups off it was never used, and the handling time is 0.
+     *
+     * @param array<string, mixed> $settings
+     */
+    public static function handling_days_from(array $settings): int {
+        if (array_key_exists('handling_days', $settings)) {
+            return self::clamp_handling_days($settings['handling_days']);
+        }
+        if (($settings['pickup_enabled'] ?? 'no') === 'yes') {
+            return self::clamp_handling_days($settings['pickup_delay_days'] ?? 1);
+        }
+        return 0;
     }
 
     /** A zone's maximum: blank (the settings page's), or 0 to 20. */
@@ -2692,11 +2740,17 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * and Canadian statutory holidays. Falls back to the plain transit-day COUNT when
      * no date is available — we never fabricate a calendar date locally.
      *
+     * A checkout rate asked with a handling time (handling_days, from get_rates) counts it:
+     * the date is shown only when the API said it dated the delivery from the later ship
+     * day (handling_in_dates), and the day count is the transit plus the handling time. An
+     * API that ignored handling_days gets the count, never a date that leaves it out.
+     *
      * @param array $rate One rate row from the SureAsShip API response.
      * @return string e.g. "arrives Monday, Jan 24", "2 business days", or '' when unknown.
      */
     public static function delivery_estimate_label(array $rate): string {
-        $eta = trim((string) ($rate['estimated_delivery_date'] ?? ''));
+        $handling = self::clamp_handling_days($rate['handling_days'] ?? 0);
+        $eta = ($handling === 0 || !empty($rate['handling_in_dates'])) ? trim((string) ($rate['estimated_delivery_date'] ?? '')) : '';
         if ($eta !== '') {
             $date = DateTimeImmutable::createFromFormat('!Y-m-d', substr($eta, 0, 10), wp_timezone());
             if ($date instanceof DateTimeImmutable) {
@@ -2712,10 +2766,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
 
         $transit = (int) ($rate['transit_days'] ?? 0);
         if ($transit > 0) {
+            $days = $transit + $handling;
             return sprintf(
-                /* translators: %d: number of business days in transit */
-                _n('%d business day', '%d business days', $transit, 'sure-as-ship-for-woocommerce'),
-                $transit
+                /* translators: %d: number of business days until delivery (in transit, plus any handling time) */
+                _n('%d business day', '%d business days', $days, 'sure-as-ship-for-woocommerce'),
+                $days
             );
         }
 
@@ -2762,6 +2817,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 $settings['accessorial_signature'] ?? null,
                 $settings['accessorial_saturday'] ?? null,
                 $settings['accessorial_hold'] ?? null,
+                // The dates and day counts shoppers see count it.
+                self::handling_days(),
             ]),
             get_option('woocommerce_weight_unit'),
             get_option('woocommerce_dimension_unit'),

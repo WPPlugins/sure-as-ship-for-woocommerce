@@ -1172,3 +1172,45 @@
     margin-top: 0;
     max-width: 640px;
 }
+
+/* WooCommerce's zone popup widens every input but checkboxes: to 100% with 12px of padding
+   (WooCommerce 10.4 and 11, ".wc-shipping-zone-method-fields fieldset input:not([type=checkbox])"),
+   or to 50% and at least 250px (older, ".form-table tr td input"). That stretched the radio
+   buttons into wide ovals (Blaine, Safari, 2026-11-16; Chrome measured 548px). These rules are
+   more specific than both. The per-carrier numbers are kept narrow there too. */
+.wc-modal-shipping-method-settings .wc-shipping-zone-method-fields fieldset.sureasship-rate-choice input[type="radio"],
+.wc-modal-shipping-method-settings form .form-table tr td fieldset.sureasship-rate-choice input[type="radio"] {
+    width: 1rem;
+    min-width: 1rem;
+    max-width: 1rem;
+    padding: 0;
+    margin: 0 6px 0 0;
+}
+
+.wc-modal-shipping-method-settings .wc-shipping-zone-method-fields fieldset.sureasship-carrier-count input[type="number"],
+.wc-modal-shipping-method-settings form .form-table tr td fieldset.sureasship-carrier-count input[type="number"] {
+    width: 5em;
+    min-width: 0;
+    max-width: 5em;
+}
+
+/* Options per Carrier: a row per carrier, its two numbers side by side. */
+.sureasship-carrier-counts .sureasship-carrier-count {
+    border: 1px solid #dcdcde;
+    margin: 0 0 8px;
+    max-width: 640px;
+    padding: 4px 12px 8px;
+}
+
+.sureasship-carrier-count legend {
+    font-weight: 600;
+    padding: 0 4px;
+}
+
+.sureasship-carrier-count label {
+    margin-right: 6px;
+}
+
+.sureasship-carrier-count input[type="number"] {
+    margin-right: 16px;
+}

@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.23
+Stable tag: 2.0.24
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,7 +77,7 @@ Yes. Under "Carriers and Services: Defaults for Every Zone", tick "Hide Services
 
 = How do I choose which options shoppers see? =
 
-Under "Which options should shoppers see?", choose the cheapest options from any carrier, a range of carriers (each carrier's cheapest option first, then the next cheapest), one per carrier, or the cheapest and the fastest (the option that arrives soonest), and set "Maximum Options to Show" (0 means no limit). The example under it shows what shoppers would see from made-up prices as you change them. Each shipping zone can make its own choice, or use the settings page's. Shoppers always see the options cheapest first.
+Under "Which options should shoppers see?", choose the cheapest options from any carrier, a range of carriers (each carrier's cheapest option first, then the next cheapest), one per carrier, or the cheapest and the fastest (the option that arrives soonest), and set "Maximum Options to Show" (0 means no limit). Or choose for each carrier: under "Options per Carrier", set how many of each carrier's cheapest options and of its fastest to show, for example Canada Post's cheapest and fastest plus the cheapest from UPS; shoppers then see up to what those add up to, and the maximum is not used. "Hide Slower Options" leaves out an option when a faster one from the same carrier costs the same or less, such as Regular Parcel beside Expedited Parcel at the same price. The example under them shows what shoppers would see from made-up prices as you change them. Each shipping zone can make its own choice, or use the settings page's. Shoppers always see the options cheapest first.
 
 = Can delivery estimates allow time to pack an order? =
 
@@ -135,6 +135,12 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.24 =
+* New: "Choose for each carrier" under "Which options should shoppers see?": under "Options per Carrier", set how many of each carrier's cheapest options and of its fastest to show, for example Canada Post's cheapest and fastest plus the cheapest from UPS and from Purolator. Shoppers see up to what those add up to, so "Maximum Options to Show" is hidden while it is picked. Each shipping zone can set its own numbers
+* New: "Hide Slower Options" leaves out an option when a faster one from the same carrier costs the same or less, such as Regular Parcel beside Expedited Parcel at the same price. It is off until you tick it, on the settings page or in a zone
+* Fix: The radio buttons in a shipping zone's Sure As Ship settings no longer stretch across the window
+* Fix: A zone's example with made-up prices now changes as you change the zone's choices, including when you go back to the settings page's choice
 
 = 2.0.23 =
 * New: "Handling Time (business days)", under Rate Display Settings, adds the business days you need to pack an order and get it to the carrier to every delivery estimate shoppers see at checkout. Weekends and holidays are skipped, and prices do not change. 0, the default, adds no time
@@ -312,6 +318,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.24 =
+Choose how many of each carrier's cheapest and fastest options shoppers see, hide a slower option that costs the same as a faster one, and the zone settings' radio buttons are fixed.
 
 = 2.0.23 =
 Add a handling time to every checkout delivery estimate. It also sets the carrier pickup day and replaces Pickup Delay; with pickups on, your delay carries over.

@@ -68,6 +68,10 @@
         init: function () {
             this.bindEvents();
             this.addApiKeyToggle();
+            // Show the per-carrier counts or the maximum, whichever the saved choice uses: on
+            // the settings page now, and in a zone's popup when WooCommerce opens it.
+            this.redrawRateExample();
+            $(document.body).on('wc_backbone_modal_loaded', this.redrawRateExample.bind(this));
         },
 
         bindEvents: function () {
@@ -106,7 +110,7 @@
 
             $(document).on('click', '.sureasship-toggle-breakdown', this.toggleBreakdown.bind(this));
 
-            $(document).on('change input', '.sureasship-rate-choice input, input[id$="sureasship_max_rates"], input[id$="sureasship_zone_max_rates"]', this.redrawRateExample.bind(this));
+            $(document).on('change input', '.sureasship-rate-choice input, .sureasship-carrier-counts input, input[id$="sureasship_max_rates"], input[id$="sureasship_zone_max_rates"], input[id$="sureasship_hide_slower"], input[id$="sureasship_zone_hide_slower"]', this.redrawRateExample.bind(this));
             $(document).on('click', '.sureasship-services-tick', this.tickServices.bind(this));
         },
 
@@ -123,9 +127,23 @@
         // Settings: which options shoppers see
         // ==================
 
+        // A setting's whole row, title included: its table row on the settings page; in a zone's
+        // popup (WooCommerce 10.4 and later draw no table there), the field's own box and the
+        // title just before it.
+        fieldBlock: function ($input) {
+            var $row = $input.closest('tr');
+            if ($row.length) {
+                return $row;
+            }
+            var $box = $input.closest('.wc-shipping-zone-method-fields > *');
+            return $box.add($box.prev('label, span'));
+        },
+
         // Redraw each worked example from the table the server worked out with checkout's
-        // own rule (select_rates), for the choice and maximum now on the page. In a zone, a
-        // blank choice or maximum is the settings page's (data-default-*).
+        // own rules (drop_slower, select_rates), for what is now on the page. In a zone, a
+        // blank choice, maximum or count, and an unticked "Hide Slower Options", are the
+        // settings page's (data-default-*). "Choose for each carrier" shows its counts and
+        // hides the maximum, which it does not use; any other choice the reverse.
         redrawRateExample: function () {
             $('.sureasship-rate-example').each(function () {
                 var $example = $(this);
@@ -135,11 +153,40 @@
                 if (!choice) {
                     choice = String($example.data('default-choice') || '');
                 }
-                var raw = $.trim(String($('#' + $example.data('max-id')).val() || ''));
-                var fallback = String($example.data('default-max'));
-                var max = parseInt(raw === '' && fallback !== '' && fallback !== 'undefined' ? fallback : raw, 10);
-                max = isNaN(max) || max < 0 ? 0 : Math.min(max, 20);
-                var shown = (table[choice] || {})[max];
+                var $max = $('#' + $example.data('max-id'));
+                var countsKey = String($example.data('counts-key') || '');
+                var $counts = $('.sureasship-carrier-counts input[id^="' + countsKey + '_"]');
+                var perCarrier = choice === 'per_carrier';
+                SureAsShip.fieldBlock($max).toggle(!perCarrier);
+                SureAsShip.fieldBlock($counts.first()).toggle(perCarrier);
+
+                var hide = $('#' + $example.data('hide-id')).is(':checked') || String($example.data('default-hide')) === '1';
+                var state = table[hide ? 'on' : 'off'] || {};
+                var shown;
+                if (perCarrier) {
+                    var defaults = $example.data('default-counts') || {};
+                    var perTable = state.per_carrier || {};
+                    shown = [];
+                    $.each(perTable, function (carrier, byCheapest) {
+                        var count = function (kind) {
+                            var raw = $.trim(String($('#' + countsKey + '_' + carrier + '_' + kind).val() || ''));
+                            var fallback = (defaults[carrier] || {})[kind];
+                            var n = parseInt(raw === '' && fallback !== undefined ? fallback : raw, 10);
+                            return isNaN(n) || n < 0 ? 0 : Math.min(n, 5);
+                        };
+                        $.each((byCheapest[count('cheapest')] || {})[count('fastest')] || [], function (i, position) {
+                            if (shown.indexOf(position) === -1) {
+                                shown.push(position);
+                            }
+                        });
+                    });
+                } else {
+                    var raw = $.trim(String($max.val() || ''));
+                    var fallback = String($example.data('default-max'));
+                    var max = parseInt(raw === '' && fallback !== '' && fallback !== 'undefined' ? fallback : raw, 10);
+                    max = isNaN(max) || max < 0 ? 0 : Math.min(max, 20);
+                    shown = (state[choice] || {})[max];
+                }
                 if (!shown) {
                     return;
                 }
@@ -157,50 +204,6 @@
                     $example.text(text);
                 }
             });
-        },
-
-        // Tick all or untick all of one carrier's services (a locked one stays as it is).
-        tickServices: function (e) {
-            var $button = $(e.currentTarget);
-            $button.closest('.sureasship-service-group')
-                .find('input[type="checkbox"]:not(:disabled)')
-                .prop('checked', String($button.data('tick')) === '1')
-                .trigger('change');
-        },
-
-        // ==================
-        // Settings: which options shoppers see
-        // ==================
-
-        // Redraw the worked example from the table the server worked out with checkout's
-        // own rule (select_rates), for the choice and maximum now on the page.
-        redrawRateExample: function () {
-            var $example = $('.sureasship-rate-example');
-            if (!$example.length) {
-                return;
-            }
-            var table = $example.data('table') || {};
-            var words = $example.data('words') || {};
-            var choice = $('input[name="' + $example.data('choice-name') + '"]:checked').val();
-            var max = parseInt($('#' + $example.data('max-id')).val(), 10);
-            max = isNaN(max) || max < 0 ? 0 : Math.min(max, 20);
-            var shown = (table[choice] || {})[max];
-            if (!shown) {
-                return;
-            }
-            var lines = words.lines || [];
-            var seen = [];
-            var hidden = [];
-            $.each(lines, function (index, line) {
-                (shown.indexOf(index) !== -1 ? seen : hidden).push(line);
-            });
-            var text = format(words.seen, seen.length, lines.length) + ' ' + seen.join(', ') + '.';
-            if (hidden.length) {
-                text += ' ' + words.hidden + ' ' + hidden.join(', ') + '.';
-            }
-            if ($example.text() !== text) {
-                $example.text(text);
-            }
         },
 
         post: function (action, data) {

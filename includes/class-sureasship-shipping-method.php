@@ -74,9 +74,14 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     public const RATE_CHOICE_RANGE = 'carrier_range';
     public const RATE_CHOICE_ONE_PER_CARRIER = 'one_per_carrier';
     public const RATE_CHOICE_FASTEST = 'cheapest_fastest';
+    /** Blaine, 2026-11-16: each carrier's own number of cheapest and of fastest options. */
+    public const RATE_CHOICE_PER_CARRIER = 'per_carrier';
 
     /** The example's maximums run 0 to this, the most max_rates allows. */
     private const RATE_EXAMPLE_MAX = 20;
+
+    /** The most cheapest, or fastest, options one carrier can be set to show. */
+    public const CARRIER_COUNT_MAX = 5;
 
     /** The most handling time (business days) the setting takes; the hub's /rates takes the same. */
     public const HANDLING_DAYS_MAX = 10;
@@ -191,15 +196,29 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'zone' => true,
                 'default' => '',
             ],
+            'zone_carrier_counts' => [
+                'title' => __('Options per Carrier in This Zone', 'sure-as-ship-for-woocommerce'),
+                'type' => 'carrier_counts',
+                'zone' => true,
+                'default' => [],
+            ],
             'zone_max_rates' => [
                 'title' => __('Maximum Options to Show in This Zone', 'sure-as-ship-for-woocommerce'),
                 'type' => 'number',
                 'default' => '',
-                'description' => __("Leave blank to use the settings page's maximum. 0 means no limit.", 'sure-as-ship-for-woocommerce'),
+                'description' => __("Leave blank to use the settings page's maximum. 0 means no limit. Not used with \"Choose for each carrier\".", 'sure-as-ship-for-woocommerce'),
                 'custom_attributes' => [
                     'min' => '0',
                     'max' => '20',
                 ],
+            ],
+            // Blaine, 2026-11-16: Regular Parcel at the same price as Expedited Parcel, 4 days slower.
+            'zone_hide_slower' => [
+                'title' => __('Hide Slower Options', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('In this zone, hide an option when a faster one from the same carrier costs the same or less', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __('Adds to the setting on the Sure As Ship settings page.', 'sure-as-ship-for-woocommerce'),
             ],
             'zone_rate_example' => [
                 'title' => __('Example with made-up prices', 'sure-as-ship-for-woocommerce'),
@@ -300,15 +319,32 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'type' => 'rate_choice',
                 'default' => self::RATE_CHOICE_CHEAPEST,
             ],
+            // "Choose for each carrier" (Blaine, 2026-11-16): the total is what these add up
+            // to, so the maximum below is not used with it (Jeff: "I don't want them getting
+            // confused"); the page's script hides whichever of the two does not apply.
+            'carrier_counts' => [
+                'title' => __('Options per Carrier', 'sure-as-ship-for-woocommerce'),
+                'type' => 'carrier_counts',
+                'default' => [],
+            ],
             'max_rates' => [
                 'title' => __('Maximum Options to Show', 'sure-as-ship-for-woocommerce'),
                 'type' => 'number',
                 'default' => '5',
-                'description' => __('The most options a shopper sees at checkout. 0 means no limit.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('The most options a shopper sees at checkout. 0 means no limit. Not used with "Choose for each carrier".', 'sure-as-ship-for-woocommerce'),
                 'custom_attributes' => [
                     'min' => '0',
                     'max' => '20',
                 ],
+            ],
+            // Blaine, 2026-11-16: Regular Parcel at the same price as Expedited Parcel, 4 days
+            // slower. Off by default, so no store's checkout changes until it is ticked.
+            'hide_slower' => [
+                'title' => __('Hide Slower Options', 'sure-as-ship-for-woocommerce'),
+                'type' => 'checkbox',
+                'label' => __('Hide an option when a faster one from the same carrier costs the same or less', 'sure-as-ship-for-woocommerce'),
+                'default' => 'no',
+                'description' => __('For example, Canada Post Regular Parcel is hidden when Expedited Parcel costs the same and arrives sooner. Options from different carriers are never compared, and an option with no delivery time is never hidden.', 'sure-as-ship-for-woocommerce'),
             ],
             'rate_example' => [
                 'title' => __('Example with made-up prices', 'sure-as-ship-for-woocommerce'),
@@ -626,7 +662,63 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'label' => __('The cheapest and the fastest', 'sure-as-ship-for-woocommerce'),
                 'hint' => __('The cheapest option, and the one that arrives soonest. Just one when the cheapest is also the fastest.', 'sure-as-ship-for-woocommerce'),
             ],
+            self::RATE_CHOICE_PER_CARRIER => [
+                'label' => __('Choose for each carrier', 'sure-as-ship-for-woocommerce'),
+                'hint' => __("How many of each carrier's cheapest options and of its fastest options, set under Options per Carrier.", 'sure-as-ship-for-woocommerce'),
+            ],
         ];
+    }
+
+    /**
+     * Each carrier's cheapest and fastest counts: the saved numbers, 0 to CARRIER_COUNT_MAX,
+     * and where one is blank or missing, $fallback's (a zone falls back to the settings
+     * page's), else 1 cheapest and 0 fastest, which is one per carrier.
+     *
+     * @param mixed $saved
+     * @param array<string, array{cheapest: int, fastest: int}>|null $fallback
+     * @return array<string, array{cheapest: int, fastest: int}>
+     */
+    public static function carrier_counts_from($saved, ?array $fallback = null): array {
+        $saved = is_array($saved) ? $saved : [];
+        $counts = [];
+        foreach (array_keys(self::carrier_options()) as $carrier) {
+            foreach (['cheapest' => 1, 'fastest' => 0] as $kind => $default) {
+                $value = $saved[$carrier][$kind] ?? '';
+                $counts[$carrier][$kind] = is_numeric($value)
+                    ? min(self::CARRIER_COUNT_MAX, max(0, (int) $value))
+                    : ($fallback[$carrier][$kind] ?? $default);
+            }
+        }
+        return $counts;
+    }
+
+    /**
+     * The counts in words, for the carriers given (none = every carrier): "Canada Post: 1
+     * cheapest and 1 fastest, UPS: 1 cheapest", or "none" when every count is 0.
+     *
+     * @param array<string, array{cheapest: int, fastest: int}> $counts
+     * @param string[] $carriers
+     */
+    private static function describe_carrier_counts(array $counts, array $carriers): string {
+        $parts = [];
+        foreach (self::carrier_options() as $carrier => $name) {
+            if ($carriers !== [] && !in_array($carrier, $carriers, true)) {
+                continue;
+            }
+            $kinds = [];
+            if (($counts[$carrier]['cheapest'] ?? 0) > 0) {
+                /* translators: %d: how many of a carrier's cheapest options */
+                $kinds[] = sprintf(__('%d cheapest', 'sure-as-ship-for-woocommerce'), $counts[$carrier]['cheapest']);
+            }
+            if (($counts[$carrier]['fastest'] ?? 0) > 0) {
+                /* translators: %d: how many of a carrier's fastest options */
+                $kinds[] = sprintf(__('%d fastest', 'sure-as-ship-for-woocommerce'), $counts[$carrier]['fastest']);
+            }
+            if ($kinds !== []) {
+                $parts[] = $name . ': ' . implode(' ' . __('and', 'sure-as-ship-for-woocommerce') . ' ', $kinds);
+            }
+        }
+        return $parts === [] ? __('none', 'sure-as-ship-for-woocommerce') : implode(', ', $parts);
     }
 
     /**
@@ -636,26 +728,27 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * per carrier" is one per carrier, and "all" the cheapest options.
      *
      * @param array<string, mixed> $settings
-     * @return array{choice: string, max: int}
+     * @return array{choice: string, max: int, counts: array<string, array{cheapest: int, fastest: int}>}
      */
     public static function rate_choice_from(array $settings): array {
         $max = max(0, (int) ($settings['max_rates'] ?? 5));
+        $counts = self::carrier_counts_from($settings['carrier_counts'] ?? []);
         $choice = (string) ($settings['rate_choice'] ?? '');
         if (isset(self::rate_choices()[$choice])) {
-            return ['choice' => $choice, 'max' => $max];
+            return ['choice' => $choice, 'max' => $max, 'counts' => $counts];
         }
         $legacy = (string) ($settings['rate_display'] ?? 'all');
         if ($legacy === 'cheapest_per_carrier') {
-            return ['choice' => self::RATE_CHOICE_ONE_PER_CARRIER, 'max' => $max];
+            return ['choice' => self::RATE_CHOICE_ONE_PER_CARRIER, 'max' => $max, 'counts' => $counts];
         }
-        return ['choice' => self::RATE_CHOICE_CHEAPEST, 'max' => $legacy === 'cheapest' ? 1 : $max];
+        return ['choice' => self::RATE_CHOICE_CHEAPEST, 'max' => $legacy === 'cheapest' ? 1 : $max, 'counts' => $counts];
     }
 
     /**
-     * The choice and maximum this method uses: the settings page's, with a zone's own
-     * choice or maximum in their place when the zone sets one.
+     * The choice, maximum and per-carrier counts this method uses: the settings page's, with
+     * a zone's own choice, maximum or count in their place where the zone sets one.
      *
-     * @return array{choice: string, max: int}
+     * @return array{choice: string, max: int, counts: array<string, array{cheapest: int, fastest: int}>}
      */
     public function rate_choice_in_effect(): array {
         $in_effect = self::rate_choice_from(is_array($this->settings) ? $this->settings : []);
@@ -668,23 +761,42 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             if (is_numeric($max)) {
                 $in_effect['max'] = max(0, (int) $max);
             }
+            $in_effect['counts'] = self::carrier_counts_from($this->get_instance_option('zone_carrier_counts', []), $in_effect['counts']);
         }
         return $in_effect;
     }
 
+    /** Whether this zone sets any per-carrier count of its own. */
+    private function zone_sets_counts(): bool {
+        foreach ((array) $this->get_instance_option('zone_carrier_counts', []) as $kinds) {
+            foreach ((array) $kinds as $value) {
+                if (is_numeric($value)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * A choice and maximum in words: "A range of carriers, at most 4" ("no limit" for 0),
-     * or lowercased to sit inside a sentence.
+     * or lowercased to sit inside a sentence. "Choose for each carrier" names its counts
+     * for the carriers given instead (none = every carrier), as it has no maximum.
      *
-     * @param array{choice: string, max: int} $rate_choice
+     * @param array{choice: string, max: int, counts?: array<string, array{cheapest: int, fastest: int}>} $rate_choice
+     * @param string[] $carriers
      */
-    private static function describe_rate_choice(array $rate_choice, bool $in_sentence): string {
+    private static function describe_rate_choice(array $rate_choice, bool $in_sentence, array $carriers = []): string {
         $label = self::rate_choices()[$rate_choice['choice']]['label'] ?? '';
+        $label = $in_sentence ? lcfirst($label) : $label;
+        if ($rate_choice['choice'] === self::RATE_CHOICE_PER_CARRIER) {
+            return $label . ' (' . self::describe_carrier_counts($rate_choice['counts'] ?? self::carrier_counts_from([]), $carriers) . ')';
+        }
         $max = $rate_choice['max'] > 0
             /* translators: %d: the most options a shopper sees */
             ? sprintf(__('at most %d', 'sure-as-ship-for-woocommerce'), $rate_choice['max'])
             : __('no limit', 'sure-as-ship-for-woocommerce');
-        return ($in_sentence ? lcfirst($label) : $label) . ', ' . $max;
+        return $label . ', ' . $max;
     }
 
     /**
@@ -701,14 +813,42 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      *   transit_days (a rate with none is never the fastest; a tie goes to the cheaper),
      *   one rate when they are the same; then the first $max of those.
      *
+     * - choose for each carrier: each carrier's first $counts[carrier]['cheapest'] rates, and
+     *   its $counts[carrier]['fastest'] rates with the fewest transit_days (a rate with none
+     *   is never one of them; a tie goes to the cheaper), a rate that is both shown once.
+     *   $max is not used: the total is what the counts add up to. A carrier missing from
+     *   $counts shows its cheapest rate alone.
+     *
      * $max 0 is no limit. A carrier is its courier_code, so a store's own-account line
      * counts toward its carrier.
      *
      * @param array<int, array<string, mixed>> $sorted
+     * @param array<string, array{cheapest: int, fastest: int}> $counts
      * @return array<int, array<string, mixed>>
      */
-    public static function select_rates(array $sorted, string $choice, int $max): array {
+    public static function select_rates(array $sorted, string $choice, int $max, array $counts = []): array {
         $sorted = array_values($sorted);
+        if ($choice === self::RATE_CHOICE_PER_CARRIER) {
+            $by_carrier = [];
+            foreach ($sorted as $index => $rate) {
+                $by_carrier[strtolower((string) ($rate['courier_code'] ?? ''))][] = $index;
+            }
+            $picked = [];
+            foreach ($by_carrier as $carrier => $indexes) {
+                $want = $counts[$carrier] ?? ['cheapest' => 1, 'fastest' => 0];
+                $picked = array_merge($picked, array_slice($indexes, 0, max(0, (int) $want['cheapest'])));
+                $timed = array_values(array_filter($indexes, static function (int $index) use ($sorted) {
+                    $days = $sorted[$index]['transit_days'] ?? null;
+                    return is_numeric($days) && (int) $days > 0;
+                }));
+                // Fewest days first; the indexes are in price order, so a tie keeps the cheaper.
+                usort($timed, static fn(int $a, int $b) => [(int) $sorted[$a]['transit_days'], $a] <=> [(int) $sorted[$b]['transit_days'], $b]);
+                $picked = array_merge($picked, array_slice($timed, 0, max(0, (int) $want['fastest'])));
+            }
+            $picked = array_values(array_unique($picked));
+            sort($picked);
+            return array_map(static fn(int $index) => $sorted[$index], $picked);
+        }
         $firsts = [];
         foreach ($sorted as $index => $rate) {
             $carrier = strtolower((string) ($rate['courier_code'] ?? ''));
@@ -753,7 +893,54 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
+     * "Hide Slower Options": the rates without any that another rate from the same carrier
+     * beats, costing the same or less ($price_key, the price compared) and with fewer
+     * transit_days. A rate with no transit days (none, or 0) is never hidden and never hides
+     * another; equal days hide nothing. Order is kept. Checkout runs it before the choice
+     * and the maximum, so a hidden rate never takes up a place.
+     *
+     * @param array<int, array<string, mixed>> $rates
+     * @return array<int, array<string, mixed>>
+     */
+    public static function drop_slower(array $rates, string $price_key): array {
+        $rates = array_values($rates);
+        $days = static function (array $rate): ?int {
+            $value = $rate['transit_days'] ?? null;
+            return is_numeric($value) && (int) $value > 0 ? (int) $value : null;
+        };
+        $kept = [];
+        foreach ($rates as $index => $rate) {
+            $slow = $days($rate);
+            $carrier = strtolower((string) ($rate['courier_code'] ?? ''));
+            $beaten = false;
+            if ($slow !== null) {
+                foreach ($rates as $other_index => $other) {
+                    $fast = $days($other);
+                    if ($other_index !== $index && $fast !== null && $fast < $slow
+                        && strtolower((string) ($other['courier_code'] ?? '')) === $carrier
+                        && (float) ($other[$price_key] ?? INF) <= (float) ($rate[$price_key] ?? 0)) {
+                        $beaten = true;
+                        break;
+                    }
+                }
+            }
+            if (!$beaten) {
+                $kept[] = $rate;
+            }
+        }
+        return $kept;
+    }
+
+    /** Whether this method hides slower options: on the settings page, or in this zone. */
+    public function hides_slower(): bool {
+        return $this->get_option('hide_slower', 'no') === 'yes'
+            || ($this->instance_id && $this->get_instance_option('zone_hide_slower', 'no') === 'yes');
+    }
+
+    /**
      * The made-up rates the settings page's example uses (no API call, so it always shows).
+     * Expedited Parcel costs what Regular Parcel does and arrives 4 days sooner (Blaine's
+     * case), so "Hide Slower Options" visibly hides Regular Parcel.
      *
      * @return array<int, array{courier_code: string, label: string, price: float, transit_days: int}>
      */
@@ -761,7 +948,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         $rate = static fn(string $code, string $label, float $price, int $days) => ['courier_code' => $code, 'label' => $label, 'price' => $price, 'transit_days' => $days];
         return [
             $rate('canadapost', __('Canada Post Regular Parcel', 'sure-as-ship-for-woocommerce'), 11.20, 7),
-            $rate('canadapost', __('Canada Post Expedited Parcel', 'sure-as-ship-for-woocommerce'), 12.10, 3),
+            $rate('canadapost', __('Canada Post Expedited Parcel', 'sure-as-ship-for-woocommerce'), 11.20, 3),
             $rate('purolator', __('Purolator Ground', 'sure-as-ship-for-woocommerce'), 13.40, 3),
             $rate('canadapost', __('Canada Post Xpresspost', 'sure-as-ship-for-woocommerce'), 16.80, 2),
             $rate('purolator', __('Purolator Express', 'sure-as-ship-for-woocommerce'), 19.90, 1),
@@ -771,22 +958,54 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
-     * Which example rates each choice shows at each maximum from 0 to 20, worked out by
-     * select_rates() itself, so the page's script only looks the answer up and has no
-     * copy of the rule.
+     * The positions in example_rates() that checkout's own rules show: "Hide Slower Options"
+     * first when $hide_slower, then the choice.
      *
-     * @return array<string, array<int, int[]>> choice => max => positions in example_rates()
+     * @param array<string, array{cheapest: int, fastest: int}> $counts
+     * @return int[]
      */
-    public static function rate_example_table(): array {
+    private static function example_positions(bool $hide_slower, string $choice, int $max, array $counts): array {
         $rates = self::example_rates();
         foreach ($rates as $index => &$rate) {
             $rate['position'] = $index;
         }
         unset($rate);
+        if ($hide_slower) {
+            $rates = self::drop_slower($rates, 'price');
+        }
+        return array_map(static fn($rate) => (int) $rate['position'], self::select_rates($rates, $choice, $max, $counts));
+    }
+
+    /**
+     * Which example rates the page shows, worked out by checkout's own rules, so the page's
+     * script only looks the answer up and has no copy of them. Under "off" and "on" ("Hide
+     * Slower Options"): each choice at each maximum from 0 to 20; and for "Choose for each
+     * carrier", what each carrier shows at each cheapest and fastest count (the script
+     * shows the carriers' answers together, as select_rates() does).
+     *
+     * @return array<string, array<string, array<int|string, mixed>>> off|on => choice => max => positions,
+     *         and off|on => per_carrier => carrier => cheapest => fastest => positions
+     */
+    public static function rate_example_table(): array {
+        $none = array_fill_keys(array_keys(self::carrier_options()), ['cheapest' => 0, 'fastest' => 0]);
+        $carriers = array_values(array_unique(array_map(static fn($rate) => $rate['courier_code'], self::example_rates())));
         $table = [];
-        foreach (array_keys(self::rate_choices()) as $choice) {
-            for ($max = 0; $max <= self::RATE_EXAMPLE_MAX; $max++) {
-                $table[$choice][$max] = array_map(static fn($rate) => (int) $rate['position'], self::select_rates($rates, $choice, $max));
+        foreach (['off' => false, 'on' => true] as $state => $hide_slower) {
+            foreach (array_keys(self::rate_choices()) as $choice) {
+                if ($choice === self::RATE_CHOICE_PER_CARRIER) {
+                    continue;
+                }
+                for ($max = 0; $max <= self::RATE_EXAMPLE_MAX; $max++) {
+                    $table[$state][$choice][$max] = self::example_positions($hide_slower, $choice, $max, []);
+                }
+            }
+            foreach ($carriers as $carrier) {
+                for ($cheapest = 0; $cheapest <= self::CARRIER_COUNT_MAX; $cheapest++) {
+                    for ($fastest = 0; $fastest <= self::CARRIER_COUNT_MAX; $fastest++) {
+                        $counts = [$carrier => ['cheapest' => $cheapest, 'fastest' => $fastest]] + $none;
+                        $table[$state][self::RATE_CHOICE_PER_CARRIER][$carrier][$cheapest][$fastest] = self::example_positions($hide_slower, self::RATE_CHOICE_PER_CARRIER, 0, $counts);
+                    }
+                }
             }
         }
         return $table;
@@ -838,7 +1057,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $choices = ['' => [
                 'label' => __('Use the choice on the Sure As Ship settings page', 'sure-as-ship-for-woocommerce'),
                 /* translators: %s: the settings page's choice and maximum, e.g. "A range of carriers, at most 4" */
-                'hint' => sprintf(__('Now: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice(self::rate_choice_from(is_array($this->settings) ? $this->settings : []), false)),
+                'hint' => sprintf(__('Now: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice(self::rate_choice_from(is_array($this->settings) ? $this->settings : []), false, self::saved_carriers($this->settings))),
             ]] + $choices;
         } else {
             $current = self::rate_choice_from($this->settings)['choice'];
@@ -927,8 +1146,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         $zone = !empty($data['zone']);
         $current = $zone ? $this->rate_choice_in_effect() : self::rate_choice_from($this->settings);
         $defaults = self::rate_choice_from(is_array($this->settings) ? $this->settings : []);
+        $store_hides_slower = (($this->settings['hide_slower'] ?? 'no') === 'yes');
+        $hide_slower = $zone ? $this->hides_slower() : $store_hides_slower;
         $table = self::rate_example_table();
-        $shown = $table[$current['choice']][min($current['max'], self::RATE_EXAMPLE_MAX)];
+        $shown = self::example_positions($hide_slower, $current['choice'], min($current['max'], self::RATE_EXAMPLE_MAX), $current['counts']);
         $words = [
             'lines' => array_map(static fn(array $rate) => self::example_line($rate), self::example_rates()),
             /* translators: 1: number of options shown, 2: number of example options */
@@ -946,7 +1167,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                    data-choice-name="<?php echo esc_attr($this->get_field_key($zone ? 'zone_rate_choice' : 'rate_choice')); ?>"
                    data-max-id="<?php echo esc_attr($this->get_field_key($zone ? 'zone_max_rates' : 'max_rates')); ?>"
                    data-default-choice="<?php echo esc_attr($zone ? $defaults['choice'] : ''); ?>"
-                   data-default-max="<?php echo esc_attr($zone ? (string) $defaults['max'] : ''); ?>"><?php echo esc_html(self::rate_example_text($shown)); ?></p>
+                   data-default-max="<?php echo esc_attr($zone ? (string) $defaults['max'] : ''); ?>"
+                   data-counts-key="<?php echo esc_attr($this->get_field_key($zone ? 'zone_carrier_counts' : 'carrier_counts')); ?>"
+                   data-default-counts="<?php echo esc_attr((string) wp_json_encode($zone ? $defaults['counts'] : new stdClass())); ?>"
+                   data-hide-id="<?php echo esc_attr($this->get_field_key($zone ? 'zone_hide_slower' : 'hide_slower')); ?>"
+                   data-default-hide="<?php echo esc_attr($zone && $store_hides_slower ? '1' : ''); ?>"><?php echo esc_html(self::rate_example_text($shown)); ?></p>
             </td>
         </tr>
         <?php
@@ -956,6 +1181,90 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     /** The example has no value to save. */
     public function validate_rate_example_field($key, $value) {
         return '';
+    }
+
+    /**
+     * The settings page's ticked carriers (none = every carrier on the account).
+     *
+     * @param mixed $settings
+     * @return string[]
+     */
+    private static function saved_carriers($settings): array {
+        $carriers = is_array($settings) ? ($settings['carriers'] ?? ['canadapost']) : ['canadapost'];
+        return is_array($carriers) ? array_values(array_filter(array_map('strval', $carriers))) : [];
+    }
+
+    /**
+     * Options per Carrier: for each carrier, a group named by the carrier with "Cheapest
+     * options" and "Fastest options", 0 to CARRIER_COUNT_MAX. Used with "Choose for each
+     * carrier"; the page's script shows it only then. In a zone a blank box is the settings
+     * page's number, shown as its placeholder. The inputs have flat names (no nested
+     * brackets), which WooCommerce's zone popup posts as they are.
+     */
+    public function generate_carrier_counts_html($key, $data) {
+        $field_key = $this->get_field_key($key);
+        $zone = !empty($data['zone']);
+        $store = self::carrier_counts_from(is_array($this->settings) ? ($this->settings['carrier_counts'] ?? []) : []);
+        $saved = $zone ? (array) $this->get_instance_option($key, []) : $store;
+        $kinds = [
+            'cheapest' => __('Cheapest options', 'sure-as-ship-for-woocommerce'),
+            'fastest' => __('Fastest options', 'sure-as-ship-for-woocommerce'),
+        ];
+        $description = __("Used with \"Choose for each carrier\": how many of each carrier's cheapest options, and of its fastest (the fewest delivery days), shoppers see, in price order. An option that is both is shown once, and 0 shows none. \"Maximum Options to Show\" is not used: shoppers see up to what these add up to.", 'sure-as-ship-for-woocommerce');
+        if ($zone) {
+            $description .= ' ' . __("Leave a box blank to use the settings page's number.", 'sure-as-ship-for-woocommerce');
+        }
+        ob_start();
+        ?>
+        <tr valign="top" class="sureasship-carrier-counts-row">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
+            <td class="forminp">
+                <fieldset class="sureasship-carrier-counts" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description">
+                    <?php foreach (self::carrier_options() as $carrier => $name) : ?>
+                        <fieldset class="sureasship-carrier-count">
+                            <legend><?php echo esc_html($name); ?></legend>
+                            <?php foreach ($kinds as $kind => $label) :
+                                $id = $field_key . '_' . $carrier . '_' . $kind;
+                                $value = $saved[$carrier][$kind] ?? '';
+                                $value = is_numeric($value) ? (string) min(self::CARRIER_COUNT_MAX, max(0, (int) $value)) : ''; ?>
+                                <label for="<?php echo esc_attr($id); ?>"><?php echo esc_html($label); ?></label>
+                                <input type="number" class="small-text" id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($id); ?>" min="0" max="<?php echo esc_attr((string) self::CARRIER_COUNT_MAX); ?>" step="1" value="<?php echo esc_attr($value); ?>"<?php if ($zone) : ?> placeholder="<?php echo esc_attr((string) $store[$carrier][$kind]); ?>"<?php endif; ?>>
+                            <?php endforeach; ?>
+                        </fieldset>
+                    <?php endforeach; ?>
+                    <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo esc_html($description); ?></p>
+                </fieldset>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * Each carrier's two numbers from their flat inputs, 0 to CARRIER_COUNT_MAX; on the
+     * settings page a blank or missing one is the default (1 cheapest, 0 fastest), in a zone
+     * blank (the settings page's). A post without these inputs keeps what is saved.
+     */
+    public function validate_carrier_counts_field($key, $value) {
+        $post = $this->get_post_data();
+        $field_key = $this->get_field_key($key);
+        $zone = $key === 'zone_carrier_counts';
+        $posted = false;
+        $counts = [];
+        foreach (array_keys(self::carrier_options()) as $carrier) {
+            foreach (['cheapest' => '1', 'fastest' => '0'] as $kind => $default) {
+                $name = $field_key . '_' . $carrier . '_' . $kind;
+                $raw = isset($post[$name]) && is_scalar($post[$name]) ? trim((string) wp_unslash($post[$name])) : null;
+                $posted = $posted || $raw !== null;
+                $counts[$carrier][$kind] = $raw !== null && is_numeric($raw)
+                    ? (string) min(self::CARRIER_COUNT_MAX, max(0, (int) $raw))
+                    : ($zone ? '' : $default);
+            }
+        }
+        if (!$posted) {
+            return $zone ? $this->get_instance_option($key, []) : $this->get_option($key, []);
+        }
+        return $counts;
     }
 
     /**
@@ -1166,7 +1475,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $parts[] = sprintf(_n('%d service hidden', '%d services hidden', $hidden, 'sure-as-ship-for-woocommerce'), $hidden);
         }
         /* translators: %s: the settings page's choice and maximum, e.g. "a range of carriers, at most 4" */
-        $parts[] = sprintf(__('options: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice(self::rate_choice_from($settings), true));
+        $parts[] = sprintf(__('options: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice(self::rate_choice_from($settings), true, self::saved_carriers($settings)));
+        if (($settings['hide_slower'] ?? 'no') === 'yes') {
+            $parts[] = __('slower options hidden', 'sure-as-ship-for-woocommerce');
+        }
         $settings_url = admin_url('admin.php?page=wc-settings&tab=shipping&section=sureasship');
         $text = sprintf(
             /* translators: 1: URL of the settings page, 2: what the settings page sets, e.g. "carriers Canada Post, UPS; 2 services hidden" */
@@ -1211,9 +1523,14 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     /* translators: %d: number of services the zone hides */
                     $parts[] = sprintf(_n('%d more service hidden', '%d more services hidden', $hidden, 'sure-as-ship-for-woocommerce'), $hidden);
                 }
-                if ((string) $method->get_instance_option('zone_rate_choice', '') !== '' || is_numeric($method->get_instance_option('zone_max_rates', ''))) {
+                $in_effect = $method->rate_choice_in_effect();
+                if ((string) $method->get_instance_option('zone_rate_choice', '') !== '' || is_numeric($method->get_instance_option('zone_max_rates', ''))
+                    || ($in_effect['choice'] === self::RATE_CHOICE_PER_CARRIER && $method->zone_sets_counts())) {
                     /* translators: %s: the zone's choice and maximum, e.g. "one per carrier, at most 3" */
-                    $parts[] = sprintf(__('its own options: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice($method->rate_choice_in_effect(), true));
+                    $parts[] = sprintf(__('its own options: %s', 'sure-as-ship-for-woocommerce'), self::describe_rate_choice($in_effect, true, $method->get_enabled_carriers()));
+                }
+                if ($method->get_instance_option('zone_hide_slower', 'no') === 'yes') {
+                    $parts[] = __('slower options hidden', 'sure-as-ship-for-woocommerce');
                 }
                 if ($parts !== []) {
                     $url = admin_url('admin.php?page=wc-settings&tab=shipping&zone_id=' . $zone_id);
@@ -2582,9 +2899,15 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         // own, as the Shopify checkout does. The order keeps which one, and books it.
         $rates = self::one_line_per_service($rates);
 
+        // "Hide Slower Options": a slower option from the same carrier at the same price or
+        // more, before the choice and the maximum so it never takes up a place.
+        if ($this->hides_slower()) {
+            $rates = self::drop_slower($rates, 'display_cost');
+        }
+
         // Which options the shopper sees, and how many (after the filters above, from the
         // price-sorted list, which it keeps in that order).
-        $rates = self::select_rates($rates, $rate_choice['choice'], $rate_choice['max']);
+        $rates = self::select_rates($rates, $rate_choice['choice'], $rate_choice['max'], $rate_choice['counts']);
 
         foreach ($rates as $rate) {
             // Build label

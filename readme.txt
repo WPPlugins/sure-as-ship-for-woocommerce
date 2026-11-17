@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.24
+Stable tag: 2.0.25
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -73,7 +73,7 @@ Canada Post, FedEx, UPS and Purolator. Tick the ones to quote under Enabled Carr
 
 = Can I offer only some services, or different carriers in each shipping zone? =
 
-Yes. Under "Carriers and Services: Defaults for Every Zone", tick "Hide Services With No Tracking" to never offer a service that has no tracking number (Canada Post's Small Packet services), and untick any other service under Services to Offer. Each shipping zone's Sure As Ship settings can also use its own carriers and hide more services there, for example Canada Post only to the US and Europe, and more carriers in Canada. The settings page lists the zones that have their own choices, and each zone says what it takes from the settings page. Hidden services are left out before the options shoppers see are chosen.
+Yes. Under "Carriers and Services: Defaults for Every Zone", tick "Hide Services With No Tracking" to never offer a service that has no tracking number (Canada Post's Small Packet services), and untick any other service under Services to Offer. Each shipping zone's Sure As Ship settings can also use its own carriers and hide more services there, for example Canada Post only to the US and Europe, and more carriers in Canada. The settings page lists the zones that have their own choices, and each zone says what it takes from the settings page. Hidden services are left out before the options shoppers see are chosen. A service your other choices already rule out is greyed out in the list, with the reason: its carrier isn't ticked, it has no tracking and those are hidden, or, in a zone, it doesn't go to the zone's regions (a Canada zone greys out the US and international services). Your own tick for it is kept and comes back if you change that choice.
 
 = How do I choose which options shoppers see? =
 
@@ -135,6 +135,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.25 =
+* New: In "Services to Offer" and a zone's "Services in This Zone", a service your other choices already rule out is greyed out, with the reason beside it: its carrier isn't ticked, it has no tracking and those are hidden, or, in a zone, it doesn't go to the zone's regions (a Canada zone greys out the US and international services). Your own tick for it is kept and comes back if you change that choice. On the settings page, a carrier that a zone ticks as its own is never greyed out, since that zone still uses the settings page's list
 
 = 2.0.24 =
 * New: "Choose for each carrier" under "Which options should shoppers see?": under "Options per Carrier", set how many of each carrier's cheapest options and of its fastest to show, for example Canada Post's cheapest and fastest plus the cheapest from UPS and from Purolator. Shoppers see up to what those add up to, so "Maximum Options to Show" is hidden while it is picked. Each shipping zone can set its own numbers
@@ -318,6 +321,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.25 =
+Services your other choices rule out, such as another carrier's or another country's, are greyed out in the service lists, with the reason.
 
 = 2.0.24 =
 Choose how many of each carrier's cheapest and fastest options shoppers see, hide a slower option that costs the same as a faster one, and the zone settings' radio buttons are fixed.

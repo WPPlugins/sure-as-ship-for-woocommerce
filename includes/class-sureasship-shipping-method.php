@@ -186,7 +186,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'type' => 'service_multiselect',
                 'zone' => true,
                 'default' => [],
-                'description' => __('Untick a service to hide it in this zone. Services hidden on the Sure As Ship settings page are hidden here too.', 'sure-as-ship-for-woocommerce'),
+                'description' => __("Untick a service to hide it in this zone. Services hidden on the Sure As Ship settings page are hidden here too. A service is greyed out while a choice above, or this zone's regions, already rule it out; your own tick for it comes back when that changes.", 'sure-as-ship-for-woocommerce'),
             ],
             // A zone's own "Which options should shoppers see?" and maximum (Jeff, 2026-11-15:
             // ship it in 2.0.22, not later). Blank uses the settings page's.
@@ -304,7 +304,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Services to Offer', 'sure-as-ship-for-woocommerce'),
                 'type' => 'service_multiselect',
                 'default' => [],
-                'description' => __("Untick a service to never offer it at checkout. Auto-book's cheapest tracked service skips unticked services too; the order screen's Book dialog still lists every service.", 'sure-as-ship-for-woocommerce'),
+                'description' => __("Untick a service to never offer it at checkout. A service is greyed out while a choice above already rules it out; your own tick for it comes back when that changes. Auto-book's cheapest tracked service skips unticked services too; the order screen's Book dialog still lists every service.", 'sure-as-ship-for-woocommerce'),
             ],
             'rate_settings' => [
                 'title' => __('Rate Display Settings', 'sure-as-ship-for-woocommerce'),
@@ -1315,6 +1315,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * all buttons. In a zone, a service hidden on the settings page is shown unticked and
      * locked, with the reason.
      *
+     * The page script also greys out, unticked and with the reason, a service a choice above
+     * already rules out: its carrier is not quoted, it has no tracking and those are hidden,
+     * or (in a zone) it does not go to the zone's regions (Blaine, 2026-11-17). The merchant's
+     * own tick is kept and posted while it is greyed out, so it comes back when the choice
+     * changes; checkout itself never reads it while the choice rules the service out.
+     *
      * WooCommerce also draws these settings whenever it loads a zone's methods: on every
      * checkout quote, and on the order screen when the Book dialog finds the order's zone
      * (see SureAsShip_API::get_services). So only a store manager on a shipping settings
@@ -1345,6 +1351,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         ];
         $groups = [];
         $listed = [];
+        // What the page script needs to grey out a service a choice above already rules out
+        // (Blaine, 2026-11-17): its carrier, whether it is tracked, and where it goes.
+        $facts = [];
         foreach ($services as $service) {
             $parts = [];
             foreach ($service['lanes'] as $lane) {
@@ -1357,17 +1366,45 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $service_key = self::service_key($service['carrier'], $service['service_code']);
             $groups[$service['carrier_name']][$service_key] = $label;
             $listed[$service_key] = true;
+            $facts[$service_key] = ['carrier' => $service['carrier'], 'tracked' => $service['tracked'], 'lanes' => $service['lanes']];
         }
         // With the list loaded, a saved service missing from it is one the carriers no longer
-        // offer; without the list, every saved choice is shown as it was saved.
+        // offer; without the list, every saved choice is shown as it was saved. Only its
+        // carrier is known, from its key.
         $unlisted = $listed !== []
             ? __('Not in the current service list', 'sure-as-ship-for-woocommerce')
             : __('Saved choices', 'sure-as-ship-for-woocommerce');
         foreach (array_keys($saved) as $service_key) {
             if (!isset($listed[$service_key])) {
                 $groups[$unlisted][$service_key] = $service_key;
+                $facts[$service_key] = ['carrier' => strtok((string) $service_key, ':'), 'tracked' => true, 'lanes' => []];
             }
         }
+
+        // The choices above this list that rule a service out: the carriers (in a zone, its
+        // own, or the settings page's when it ticks none; none ticked on the settings page is
+        // every carrier), "Hide Services With No Tracking" (in a zone, its own or the settings
+        // page's), and in a zone, where its regions are. A zone's own carriers replace the
+        // settings page's, and this page's list still applies in that zone, so here a carrier
+        // any zone quotes itself is never ruled out (the hub's Shopify session, 2026-11-17).
+        $store_carriers = array_values(array_map('strval', (array) ($this->settings['carriers'] ?? ['canadapost'])));
+        $lock = [
+            'carriers-field' => $this->get_field_key($in_zone ? 'zone_carriers' : 'carriers') . '[]',
+            'default-carriers' => wp_json_encode($in_zone ? $store_carriers : []),
+            'zone-carriers' => wp_json_encode($in_zone ? [] : self::zones_own_carriers()),
+            'untracked-id' => $this->get_field_key($in_zone ? 'zone_hide_untracked' : 'hide_untracked'),
+            'default-untracked' => $in_zone && ($this->settings['hide_untracked'] ?? 'no') === 'yes' ? '1' : '0',
+            'zone-lanes' => wp_json_encode($in_zone ? $this->zone_lanes() : null),
+            'carrier-names' => wp_json_encode(self::carrier_options()),
+            'lock-words' => wp_json_encode([
+                /* translators: %s: carrier name */
+                'carrier' => $in_zone ? __('(not offered: %s is not ticked under Carriers in This Zone)', 'sure-as-ship-for-woocommerce') : __("(not offered: %s is not ticked under Enabled Carriers or in any zone's own carriers)", 'sure-as-ship-for-woocommerce'),
+                /* translators: %s: carrier name */
+                'carrier_store' => __('(not offered: %s is not an enabled carrier on the Sure As Ship settings page)', 'sure-as-ship-for-woocommerce'),
+                'lane' => __("(not offered: it doesn't go to this zone's regions)", 'sure-as-ship-for-woocommerce'),
+                'untracked' => __('(not offered: it has no tracking number)', 'sure-as-ship-for-woocommerce'),
+            ]),
+        ];
 
         $description = trim((string) ($data['description'] ?? '') . ' ' . $note);
         ob_start();
@@ -1375,7 +1412,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         <tr valign="top">
             <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
             <td class="forminp">
-                <div class="sureasship-services" role="group" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description">
+                <div class="sureasship-services" role="group" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description"<?php foreach ($lock as $attr => $value) { echo ' data-' . esc_attr($attr) . '="' . esc_attr((string) $value) . '"'; } ?>>
                     <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo wp_kses_post($description); ?></p>
                     <?php $n = 0; foreach ($groups as $carrier_name => $options) : $group_id = $field_key . '_group_' . $n++; ?>
                         <fieldset class="sureasship-service-group">
@@ -1401,8 +1438,9 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                                         <?php else : ?>
                                             <input type="hidden" name="<?php echo esc_attr($field_key); ?>_listed[]" value="<?php echo esc_attr((string) $service_key); ?>">
                                             <label for="<?php echo esc_attr($id); ?>">
-                                                <input type="checkbox" id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($field_key); ?>_offered[]" value="<?php echo esc_attr((string) $service_key); ?>" <?php checked(!isset($saved[$service_key])); ?>>
+                                                <input type="checkbox" class="sureasship-service-offer" id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($field_key); ?>_offered[]" value="<?php echo esc_attr((string) $service_key); ?>" data-carrier="<?php echo esc_attr((string) ($facts[$service_key]['carrier'] ?? '')); ?>" data-tracked="<?php echo !empty($facts[$service_key]['tracked']) ? '1' : '0'; ?>" data-lanes="<?php echo esc_attr(implode(' ', (array) ($facts[$service_key]['lanes'] ?? []))); ?>" <?php checked(!isset($saved[$service_key])); ?>>
                                                 <?php echo esc_html($label); ?>
+                                                <span class="description sureasship-service-why"></span>
                                             </label>
                                         <?php endif; ?>
                                     </li>
@@ -1415,6 +1453,83 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         </tr>
         <?php
         return ob_get_clean();
+    }
+
+    /**
+     * Every carrier a zone quotes as its own ("Carriers in This Zone"), across the enabled
+     * Sure As Ship methods of every zone, "Locations not covered" included. Asked only by the
+     * settings page's service list, in the admin.
+     *
+     * @return list<string>
+     */
+    private static function zones_own_carriers(): array {
+        if (!is_admin() || !class_exists('WC_Shipping_Zones')) {
+            return [];
+        }
+        $zones = WC_Shipping_Zones::get_zones();
+        $rest = new WC_Shipping_Zone(0);
+        $zones[] = ['shipping_methods' => $rest->get_shipping_methods()];
+        $carriers = [];
+        foreach ($zones as $zone) {
+            foreach ((array) ($zone['shipping_methods'] ?? []) as $method) {
+                if ($method instanceof self && $method->is_enabled()) {
+                    foreach ((array) $method->get_instance_option('zone_carriers', []) as $code) {
+                        $carriers[(string) $code] = true;
+                    }
+                }
+            }
+        }
+        return array_values(array_intersect(array_keys(self::carrier_options()), array_keys($carriers)));
+    }
+
+    /**
+     * Where this method's zone ships, as the service list's lanes from Canada: domestic
+     * (Canada), us, international (anywhere else), read from the zone's saved regions. A
+     * state counts as its country and a continent as all of its countries. Null means
+     * anywhere, so no service is ruled out by region: outside a zone, "Locations not covered
+     * by your other zones", a zone of postcodes alone, an origin outside Canada (the lanes
+     * are read from Canada), and anyone but a store manager in the admin (WooCommerce also
+     * draws these settings on checkout quotes, which need no zone lookup).
+     *
+     * @return list<string>|null
+     */
+    private function zone_lanes(): ?array {
+        if (!$this->instance_id || !is_admin() || !current_user_can('manage_woocommerce') || !class_exists('WC_Shipping_Zones')) {
+            return null;
+        }
+        $origin = 'CA';
+        foreach (self::get_origin_locations() as $location) {
+            if (!empty($location['is_default'])) {
+                $origin = strtoupper((string) ($location['country'] ?? 'CA'));
+            }
+        }
+        if ($origin !== 'CA') {
+            return null;
+        }
+        $zone = WC_Shipping_Zones::get_zone_by('instance_id', $this->instance_id);
+        if (!$zone || !$zone->get_id()) {
+            return null;
+        }
+        $continents = WC()->countries->get_continents();
+        $countries = [];
+        foreach ($zone->get_zone_locations() as $location) {
+            $code = (string) $location->code;
+            if ($location->type === 'country') {
+                $countries[] = $code;
+            } elseif ($location->type === 'state') {
+                $countries[] = strtok($code, ':');
+            } elseif ($location->type === 'continent') {
+                $countries = array_merge($countries, (array) ($continents[$code]['countries'] ?? []));
+            }
+        }
+        if ($countries === []) {
+            return null;
+        }
+        $lanes = [];
+        foreach (array_unique($countries) as $country) {
+            $lanes[$country === 'CA' ? 'domestic' : ($country === 'US' ? 'us' : 'international')] = true;
+        }
+        return array_values(array_intersect(['domestic', 'us', 'international'], array_keys($lanes)));
     }
 
     /**

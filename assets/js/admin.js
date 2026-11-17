@@ -71,7 +71,9 @@
             // Show the per-carrier counts or the maximum, whichever the saved choice uses: on
             // the settings page now, and in a zone's popup when WooCommerce opens it.
             this.redrawRateExample();
+            this.lockServices();
             $(document.body).on('wc_backbone_modal_loaded', this.redrawRateExample.bind(this));
+            $(document.body).on('wc_backbone_modal_loaded', this.lockServices.bind(this));
         },
 
         bindEvents: function () {
@@ -112,6 +114,7 @@
 
             $(document).on('change input', '.sureasship-rate-choice input, .sureasship-carrier-counts input, input[id$="sureasship_max_rates"], input[id$="sureasship_zone_max_rates"], input[id$="sureasship_hide_slower"], input[id$="sureasship_zone_hide_slower"]', this.redrawRateExample.bind(this));
             $(document).on('click', '.sureasship-services-tick', this.tickServices.bind(this));
+            $(document).on('change', '.sureasship-carriers input, input[id$="sureasship_hide_untracked"], input[id$="sureasship_zone_hide_untracked"]', this.lockServices.bind(this));
         },
 
         // Tick all or untick all of one carrier's services (a locked one stays as it is).
@@ -121,6 +124,76 @@
                 .find('input[type="checkbox"]:not(:disabled)')
                 .prop('checked', String($button.data('tick')) === '1')
                 .trigger('change');
+        },
+
+        // Grey out, unticked and with the reason, each service a choice above already rules
+        // out (Blaine, 2026-11-17): its carrier is not quoted, it has no tracking and those
+        // are hidden, or in a zone it does not go to the zone's regions. The merchant's own
+        // tick is kept: a disabled box is never posted, so a hidden copy posts it, and it
+        // comes back when the choice changes. In a zone that ticks no carriers, the settings
+        // page's carriers count; on the settings page, none ticked is every carrier, and a
+        // carrier a zone quotes as its own counts too (its zone still uses this page's list).
+        lockServices: function () {
+            $('.sureasship-services').each(function () {
+                var $list = $(this);
+                var words = $list.data('lock-words') || {};
+                var names = $list.data('carrier-names') || {};
+                var carriers = $('input[name="' + $list.data('carriers-field') + '"]:checked').map(function () {
+                    return this.value;
+                }).get();
+                var fromStore = false;
+                if (!carriers.length) {
+                    carriers = $list.data('default-carriers') || [];
+                    fromStore = carriers.length > 0;
+                } else {
+                    carriers = carriers.concat($list.data('zone-carriers') || []);
+                }
+                var untracked = $('#' + $list.data('untracked-id')).is(':checked') || String($list.data('default-untracked')) === '1';
+                var zoneLanes = $list.data('zone-lanes');
+                zoneLanes = $.isArray(zoneLanes) ? zoneLanes : null;
+
+                $list.find('input.sureasship-service-offer').each(function () {
+                    var $box = $(this);
+                    var carrier = String($box.data('carrier') || '');
+                    var lanes = $.trim(String($box.data('lanes') || '')).split(/\s+/);
+                    var reaches = !zoneLanes || lanes[0] === '' || $.grep(lanes, function (lane) {
+                        return zoneLanes.indexOf(lane) !== -1;
+                    }).length > 0;
+                    var reason = '';
+                    if (carriers.length && carriers.indexOf(carrier) === -1) {
+                        reason = format(fromStore ? words.carrier_store : words.carrier, names[carrier] || carrier);
+                    } else if (!reaches) {
+                        reason = words.lane;
+                    } else if (untracked && String($box.data('tracked')) === '0') {
+                        reason = words.untracked;
+                    }
+
+                    var $item = $box.closest('li');
+                    var $kept = $item.find('input.sureasship-service-kept');
+                    if (reason) {
+                        if (!$box.prop('disabled')) {
+                            $box.data('own', $box.prop('checked'));
+                        }
+                        $box.prop({ checked: false, disabled: true });
+                        if ($box.data('own') && !$kept.length) {
+                            $('<input type="hidden" class="sureasship-service-kept">')
+                                .attr({ name: $box.attr('name'), value: $box.val() })
+                                .appendTo($item);
+                        }
+                        $item.addClass('is-locked').find('.sureasship-service-why').text(reason);
+                    } else if ($box.prop('disabled')) {
+                        $box.prop({ checked: !!$box.data('own'), disabled: false });
+                        $kept.remove();
+                        $item.removeClass('is-locked').find('.sureasship-service-why').text('');
+                    }
+                });
+
+                // A carrier whose every service is greyed out has nothing to tick.
+                $list.find('.sureasship-service-group').each(function () {
+                    var $group = $(this);
+                    $group.find('.sureasship-services-tick').prop('disabled', $group.find('input[type="checkbox"]:not(:disabled)').length === 0);
+                });
+            });
         },
 
         // ==================

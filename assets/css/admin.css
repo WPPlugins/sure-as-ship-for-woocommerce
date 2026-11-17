@@ -1162,6 +1162,11 @@
     margin-bottom: 4px;
 }
 
+/* A service a choice above rules out: greyed, with the reason after its name. */
+.sureasship-service-list li.is-locked label {
+    color: #646970;
+}
+
 .sureasship-carriers label {
     display: inline-block;
     margin-bottom: 4px;

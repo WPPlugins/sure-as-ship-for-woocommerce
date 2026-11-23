@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.25
+Stable tag: 2.0.26
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,7 +26,7 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 * Tracking number added to the order, the customer's order page and their emails
 * Where each parcel is (Delivered, In transit, Out for delivery…) and its carrier scans on the order screen, with a Refresh tracking button
 * Several ship-from locations, chosen per order
-* Optional box packing into the box sizes you use
+* Optional packing into the boxes you use, each with its own empty weight, and a warning for any product that fits none of them
 * Customs information for cross-border shipments, with per-product HS codes
 * Signature, Saturday delivery and hold-for-pickup options, and scheduled carrier pickups
 
@@ -40,8 +40,10 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 
 This plugin needs the Sure As Ship API (https://sureasship.com/api/ecommerce/v1), operated by Sure As Ship, to work. Nothing is sent until you save an API key, and nothing is sent that is not needed for the action below.
 
-* **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination street address (once the shopper has entered it), postal code, city, province, country and company name; the weight and dimensions of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code, country of manufacture, SKU and product page link is also sent, with its manufacturer part number, barcode and U.S. customs answers when you have entered them, so prepaid US and EU duties can be estimated. The street lets carriers such as UPS tell a business address from a home and price it the way they will bill it. No customer name, email or phone number is sent to get rates.
-* **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights and dimensions; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code, country of manufacture, SKU and product page link, with its manufacturer part number, barcode and U.S. customs answers when you have entered them.
+* **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination street address (once the shopper has entered it), postal code, city, province, country and company name; the weight, dimensions and WooCommerce product ID of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code, country of manufacture, SKU and product page link is also sent, with its manufacturer part number, barcode and U.S. customs answers when you have entered them, so prepaid US and EU duties can be estimated. The street lets carriers such as UPS tell a business address from a home and price it the way they will bill it. No customer name, email or phone number is sent to get rates.
+* **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights, dimensions and WooCommerce product IDs; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code, country of manufacture, SKU and product page link, with its manufacturer part number, barcode and U.S. customs answers when you have entered them.
+* **When products are checked against your boxes** (when you choose "Check products against my boxes", after you save a change to your boxes or packing settings, and when you save a product while "Pack into my boxes" is chosen): each product's WooCommerce ID, weight and dimensions, and your ticked boxes, so Sure As Ship can say which products fit none of them.
+* **When you choose "Send all products to Sure As Ship"**: each product's WooCommerce ID, name, SKU and customs answers (HS code, country of manufacture, CUSMA, steel and aluminum, the U.S. agency categories, part number, barcode and product page link).
 * **When you test the connection, save settings, or open an order**: your API key, to read your account's name, billing status and allowed ship-from countries, and the order's labels, customs documents, and each shipment's status and carrier scans.
 * **When you create a return, void a shipment, download a label or click Refresh tracking**: the Sure As Ship shipment or return ID. Refresh tracking asks Sure As Ship to check with the carrier now.
 
@@ -135,6 +137,15 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.26 =
+* New: Each box under Box Sizes has an Empty Weight, for the box with its tape and packing material. It is added to the weight of every parcel packed in that box, and your product weights stay as they are for customs. Max Weight is now the most the packed box may weigh, the box included, and a blank Max Weight means no limit. An Empty Weight that is not less than the Max Weight is refused
+* New: "Check products against my boxes", under Box Sizes, lists every product that fits none of your ticked boxes and why: bigger than every box, or too heavy for the ones it fits. It runs by itself after you save a change to your boxes or packing settings, and when you save a product. While any product is listed, the Products, Orders, Settings and Plugins screens say so
+* New: The Book dialog, the booking, an order note and the order's Sure As Ship box say when a product fits none of your ticked boxes, with the size and weight it ships at, so you hear it from the booking and not the carrier's bill
+* Changed: The packing choices say what each one does: "No box: one parcel, items stacked" (was "Pack all items in one box"), "No box: each item is its own parcel" (was "Pack items individually") and "Pack into my boxes" (was "Smart box packing")
+* Fix: A ticked box with a blank Max Weight is used. Before, nothing was ever packed into it, so every item shipped at its own size
+* Fix: A product the same size as one of your boxes fits it. In a store that measures in cm or kg, a box was rounded differently from the products, so a 20 cm product did not fit a 20 cm box
+* Fix: A box you add after deleting another gets an id of its own
 
 = 2.0.25 =
 * New: In "Services to Offer" and a zone's "Services in This Zone", a service your other choices already rule out is greyed out, with the reason beside it: its carrier isn't ticked, it has no tracking and those are hidden, or, in a zone, it doesn't go to the zone's regions (a Canada zone greys out the US and international services). Your own tick for it is kept and comes back if you change that choice. On the settings page, a carrier that a zone ticks as its own is never greyed out, since that zone still uses the settings page's list
@@ -321,6 +332,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.26 =
+Boxes have an empty weight, the packing choices say what they do, and you are warned when a product fits none of your ticked boxes.
 
 = 2.0.25 =
 Services your other choices rule out, such as another carrier's or another country's, are greyed out in the service lists, with the reason.

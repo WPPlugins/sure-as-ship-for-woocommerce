@@ -148,6 +148,10 @@ final class SureAsShip_WooCommerce {
 
         // Send all products to the Sure As Ship product catalog (settings page).
         new SureAsShip_Catalog_Export();
+
+        // Products that fit none of the ticked boxes: the settings page's check, the check
+        // when a product is saved, and the notice while any are listed.
+        new SureAsShip_Box_Check();
     }
 
     /**
@@ -159,6 +163,7 @@ final class SureAsShip_WooCommerce {
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-shipping-method.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-order-handler.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-catalog-export.php';
+        require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-box-check.php';
     }
 
     /** The version whose settings changes have been applied to this store. */
@@ -177,10 +182,16 @@ final class SureAsShip_WooCommerce {
      * 2.0.23: "Pickup Delay" became the store's Handling Time (Jeff 2026-11-16, "one
      * setting"): a store with pickups on keeps its delay as its handling time, so its
      * pickup day never moves; one with pickups off starts at 0 (handling_days_from).
+     *
+     * 2.0.26: boxes are kept to 4 decimals (they were 2), so a box's weights convert back
+     * exactly: a 1 kg Max Weight was kept as 2.2 lb, under a 1 kg product's 2.205 lb, which
+     * the new warning would call too heavy. Each box is kept as saving the settings page
+     * again would keep it (SureAsShip_Shipping_Method::boxes_as_resaved), so the merchant
+     * need do nothing.
      */
     private function maybe_upgrade_settings(): void {
         $done = (string) get_option(self::SETTINGS_VERSION_OPTION, '0');
-        if (version_compare($done, '2.0.23', '>=')) {
+        if (version_compare($done, '2.0.26', '>=')) {
             return;
         }
         $settings = get_option('woocommerce_sureasship_settings');
@@ -201,6 +212,10 @@ final class SureAsShip_WooCommerce {
             }
             if (!array_key_exists('handling_days', $settings)) {
                 $settings['handling_days'] = (string) SureAsShip_Shipping_Method::handling_days_from($settings);
+                $changed = true;
+            }
+            if (version_compare($done, '2.0.26', '<') && is_array($settings['boxes'] ?? null) && $settings['boxes'] !== []) {
+                $settings['boxes'] = SureAsShip_Shipping_Method::boxes_as_resaved($settings['boxes']);
                 $changed = true;
             }
             if ($changed) {
@@ -372,6 +387,9 @@ final class SureAsShip_WooCommerce {
                 'business_days' => __('%d business days', 'sure-as-ship-for-woocommerce'),
                 'business_day' => __('1 business day', 'sure-as-ship-for-woocommerce'),
                 'exporting' => __('Sending products to Sure As Ship...', 'sure-as-ship-for-woocommerce'),
+                'checking_boxes' => __('Checking products against your ticked boxes...', 'sure-as-ship-for-woocommerce'),
+                /* translators: 1: products checked so far, 2: products and variations in all */
+                'box_check_progress' => __('Checked %1$d of %2$d products and variations...', 'sure-as-ship-for-woocommerce'),
                 /* translators: 1: products and variations sent so far, 2: products and variations in the store */
                 'export_progress' => __('Sent %1$d of %2$d products and variations...', 'sure-as-ship-for-woocommerce'),
                 /* translators: 1: products sent so far, 2: products being sent */
@@ -1472,6 +1490,7 @@ final class SureAsShip_WooCommerce {
                         <div class="sureasship-package-info">
                             <h4><?php esc_html_e('Package Details', 'sure-as-ship-for-woocommerce'); ?></h4>
                             <p class="sureasship-package-summary"></p>
+                            <div id="sureasship-packing-warnings" class="sureasship-packing-warnings notice notice-warning inline sureasship-hidden"></div>
                         </div>
                         <fieldset class="sureasship-rates-list">
                             <legend><?php esc_html_e('Select Shipping Service (prices are what you pay, including tax)', 'sure-as-ship-for-woocommerce'); ?></legend>

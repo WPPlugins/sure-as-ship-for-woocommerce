@@ -72,6 +72,9 @@
             // the settings page now, and in a zone's popup when WooCommerce opens it.
             this.redrawRateExample();
             this.lockServices();
+            // A save changed the boxes or packing settings: check every product against the
+            // boxes now ticked, without waiting to be asked.
+            $('.sureasship-box-check[data-auto="1"] .sureasship-check-boxes').first().trigger('click');
             $(document.body).on('wc_backbone_modal_loaded', this.redrawRateExample.bind(this));
             $(document.body).on('wc_backbone_modal_loaded', this.lockServices.bind(this));
         },
@@ -80,6 +83,7 @@
             $(document).on('click', '.sureasship-test-connection', this.testConnection.bind(this));
             $(document).on('click', '.sureasship-export-products', this.exportProducts.bind(this, 'all'));
             $(document).on('click', '.sureasship-export-recheck', this.exportProducts.bind(this, 'ids'));
+            $(document).on('click', '.sureasship-check-boxes', this.checkBoxes.bind(this));
             $(document).on('click', '.sureasship-book-shipment', this.bookShipment.bind(this));
             $(document).on('click', '.sureasship-void-shipment', this.voidShipment.bind(this));
             $(document).on('click', '.sureasship-refresh-tracking', this.refreshTracking.bind(this));
@@ -406,6 +410,62 @@
             step(1, 0);
         },
 
+        // ==================
+        // Settings: products that fit none of the ticked boxes
+        // ==================
+
+        // Checks the catalog 200 products per request against the boxes ticked as last
+        // saved, then shows the list the server rendered (escaped there).
+        checkBoxes: function (e) {
+            e.preventDefault();
+
+            var $panel = $(e.currentTarget).closest('.sureasship-box-check');
+            var $status = $panel.find('.sureasship-box-check-status');
+            var $results = $panel.find('.sureasship-box-check-results');
+            var $button = $panel.find('.sureasship-check-boxes');
+            var run = '';
+
+            $panel.attr('data-auto', '0');
+            $button.prop('disabled', true).attr('aria-busy', 'true');
+            $status.removeClass('error').text(t('checking_boxes', 'Checking products against your ticked boxes...'));
+
+            function finish(response) {
+                $button.prop('disabled', false).removeAttr('aria-busy');
+                var data = (response && response.data) || {};
+                if (data.html !== undefined && data.html !== '') {
+                    $results.html(data.html);
+                }
+                if (response && response.success) {
+                    $status.text(data.summary || '');
+                } else {
+                    $status.addClass('error').text(errorMessage(response));
+                }
+            }
+
+            function step(page) {
+                SureAsShip.post('sureasship_check_boxes', { page: page, run: run })
+                    .done(function (response) {
+                        if (!response || !response.success) {
+                            finish(response);
+                            return;
+                        }
+                        var d = response.data || {};
+                        run = d.run || run;
+                        if (d.next_page) {
+                            $status.text(format(t('box_check_progress', 'Checked %1$d of %2$d products and variations...'), d.checked, d.total));
+                            step(d.next_page);
+                        } else {
+                            finish(response);
+                        }
+                    })
+                    .fail(function () {
+                        finish(null);
+                    });
+            }
+
+            step(1);
+        },
+
         addApiKeyToggle: function () {
             var $field = $('input[id$="sureasship_api_key"]').filter('[type="password"]');
             if (!$field.length) {
@@ -600,6 +660,16 @@
             $modal.find('.sureasship-loading-state').addClass('sureasship-hidden');
             $modal.find('.sureasship-quote-result').removeClass('sureasship-hidden');
             $modal.find('.sureasship-package-summary').text(data.package_summary || '');
+
+            // A product that fits none of the ticked boxes: said beside the parcels, and read
+            // with the services, since focus goes straight to them.
+            var $packing = $modal.find('.sureasship-packing-warnings').empty();
+            var packingWarnings = data.packing_warnings || [];
+            packingWarnings.forEach(function (warning) {
+                $('<p></p>').text(warning).appendTo($packing);
+            });
+            $packing.toggleClass('sureasship-hidden', !packingWarnings.length);
+            $modal.find('.sureasship-rates-list').attr('aria-describedby', packingWarnings.length ? 'sureasship-packing-warnings' : null);
 
             if (!data.rates || !data.rates.length) {
                 $('<p class="sureasship-no-rates"></p>').text(t('no_rates')).appendTo($ratesList);

@@ -319,7 +319,8 @@ class SureAsShip_Box_Packer {
         return match($wc_unit) {
             'in' => $value,
             'cm' => $value / 2.54,
-            'm' => $value * 39.37,
+            // 100 / 2.54, as products convert (SureAsShip_API::convert_dimension).
+            'm' => $value * 100 / 2.54,
             'mm' => $value / 25.4,
             'yd' => $value * 36,
             default => $value / 2.54, // Assume cm
@@ -338,7 +339,7 @@ class SureAsShip_Box_Packer {
         return match($wc_unit) {
             'in' => $value,
             'cm' => $value * 2.54,
-            'm' => $value / 39.37,
+            'm' => $value * 2.54 / 100,
             'mm' => $value * 25.4,
             'yd' => $value / 36,
             default => $value * 2.54, // Assume cm

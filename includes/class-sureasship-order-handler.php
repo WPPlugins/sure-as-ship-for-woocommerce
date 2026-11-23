@@ -1280,7 +1280,11 @@ class SureAsShip_Order_Handler {
         }
         // What Sure As Ship says about this booking (e.g. US_REGULATED_GOODS), shown on
         // the order screen until the shipment is voided. Never a reason to refuse.
-        $warnings = self::booking_warnings($response, $shipment_data['commodities'] ?? []);
+        // A parcel that went at a product's own size because it fits none of the ticked
+        // boxes is said too, so a merchant learns it from the booking, not the carrier's bill
+        // (an order note, below, like every booking warning).
+        $packing_warnings = SureAsShip_Box_Check::unboxed_lines($packed);
+        $warnings = array_merge(self::booking_warnings($response, $shipment_data['commodities'] ?? []), $packing_warnings);
         if ($warnings !== []) {
             $order->update_meta_data(self::BOOKING_WARNINGS_META, $warnings);
         } else {
@@ -1887,6 +1891,9 @@ class SureAsShip_Order_Handler {
         return [
             'rates' => $formatted_rates,
             'selected_key' => $selected ? $selected['key'] : '',
+            // A product that fits none of the ticked boxes, from the packages Sure As Ship
+            // rated, said before anything is booked. Plain text, inserted with .text().
+            'packing_warnings' => SureAsShip_Box_Check::unboxed_lines($response['packages'] ?? []),
             'package_summary' => sprintf(
                 /* translators: 1: number of items, 2: total weight in pounds */
                 _n('%1$d item, %2$.2f lb', '%1$d items, %2$.2f lb', count($items), 'sure-as-ship-for-woocommerce'),

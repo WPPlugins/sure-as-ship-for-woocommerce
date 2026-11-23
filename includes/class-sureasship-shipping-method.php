@@ -407,21 +407,28 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Packing Method', 'sure-as-ship-for-woocommerce'),
                 'type' => 'select',
                 // Boxing is an optional extra; default to single_box so it stays opt-in
-                // and matches the Shopify default (cross-surface parity).
+                // and matches the Shopify default (cross-surface parity). The labels say
+                // what each choice does: "Pack all items in one box" picked no box at all,
+                // which a merchant read as packing into one of theirs (Blaine, shipment 257,
+                // 2026-11-23: a Canada Post size correction).
                 'default' => 'single_box',
                 'options' => [
-                    'single_box' => __('Pack all items in one box', 'sure-as-ship-for-woocommerce'),
-                    'per_item' => __('Pack items individually', 'sure-as-ship-for-woocommerce'),
-                    'box_packing' => __('Smart box packing', 'sure-as-ship-for-woocommerce'),
+                    'single_box' => __('No box: one parcel, items stacked', 'sure-as-ship-for-woocommerce'),
+                    'per_item' => __('No box: each item is its own parcel', 'sure-as-ship-for-woocommerce'),
+                    'box_packing' => __('Pack into my boxes', 'sure-as-ship-for-woocommerce'),
                 ],
-                'description' => __('How to calculate package dimensions for rating. "Smart box packing" packs into the boxes you tick below.', 'sure-as-ship-for-woocommerce'),
+                'description' => implode(' ', [
+                    __('No box, one parcel: every item goes in one parcel, sized as the items stacked (the longest length, the widest width, the heights added up) and weighing what the items weigh. No box size or box weight is added.', 'sure-as-ship-for-woocommerce'),
+                    __('No box, each item its own parcel: each item ships at its own size and weight. Use this if your products ship in their own boxes.', 'sure-as-ship-for-woocommerce'),
+                    __('Pack into my boxes: items go into the smallest of your ticked boxes below that they fit. Each parcel is that box\'s size and weighs the items plus the box\'s empty weight. An item that fits none of your ticked boxes ships at its own size, and you are warned.', 'sure-as-ship-for-woocommerce'),
+                ]),
             ],
             // Key "boxes" (type box_sizes) so WooCommerce stores the validated list
             // exactly where the packer reads it.
             'boxes' => [
                 'title' => __('Box Sizes', 'sure-as-ship-for-woocommerce'),
                 'type' => 'box_sizes',
-                'description' => __('Boxes you actually ship in, used by Smart box packing. Only ticked boxes are used. "Add carrier box sizes" lists common carrier boxes, unticked, for you to choose from.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Boxes you actually ship in, used by Pack into my boxes. Only ticked boxes are used. "Add carrier box sizes" lists common carrier boxes, unticked, for you to choose from.', 'sure-as-ship-for-woocommerce'),
             ],
             'default_weight' => [
                 'title' => __('Default Weight (lb)', 'sure-as-ship-for-woocommerce'),
@@ -1803,9 +1810,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
      * bookings keep working, and the merchant is told why.
      */
     public function process_admin_options() {
+        $before = empty($this->instance_id) ? get_option($this->get_option_key(), []) : null;
         $saved = parent::process_admin_options();
         if (empty($this->instance_id)) {
             $this->switch_off_backwards_pickup_window();
+            SureAsShip_Box_Check::after_settings_save(is_array($before) ? $before : [], (array) get_option($this->get_option_key(), []));
         }
         return $saved;
     }
@@ -1926,6 +1935,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                                 <th><?php echo esc_html(sprintf(__('Height (%s)', 'sure-as-ship-for-woocommerce'), $dim_unit)); ?></th>
                                 <?php /* translators: %s: store weight unit, e.g. kg */ ?>
                                 <th><?php echo esc_html(sprintf(__('Max Weight (%s)', 'sure-as-ship-for-woocommerce'), $weight_unit)); ?></th>
+                                <?php /* translators: %s: store weight unit, e.g. kg */ ?>
+                                <th><?php echo esc_html(sprintf(__('Empty Weight (%s)', 'sure-as-ship-for-woocommerce'), $weight_unit)); ?></th>
                                 <th class="actions"><?php esc_html_e('Actions', 'sure-as-ship-for-woocommerce'); ?></th>
                             </tr>
                         </thead>
@@ -1948,6 +1959,10 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     <p class="description">
                         <?php echo wp_kses_post($data['description']); ?>
                     </p>
+                    <p class="description">
+                        <?php esc_html_e('Max Weight is the most a packed box may weigh, the box included. Leave it blank for no limit. Empty Weight is what the empty box weighs with its tape and packing material: it is added to every parcel packed in this box. Your product weights stay as they are for customs.', 'sure-as-ship-for-woocommerce'); ?>
+                    </p>
+                    <?php echo SureAsShip_Box_Check::panel_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in panel_html(). ?>
                 </div>
 
                 <!-- Hidden template for new box row -->
@@ -1959,6 +1974,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                         'width' => '',
                         'height' => '',
                         'max_weight' => '',
+                        'empty_weight' => '',
                         'enabled' => true,
                     ]); ?>
                 </script>
@@ -1982,17 +1998,24 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     private function render_box_row($index, array $box) {
         $is_template = ($index === '{{INDEX}}');
 
-        // Convert stored inches/lbs to display units
+        // Convert stored inches/lbs to display units. A weight of 0 is shown blank: no
+        // limit for Max Weight, nothing added for Empty Weight.
+        $display_weight = static function ($pounds) {
+            $pounds = (float) $pounds;
+            return $pounds > 0 ? round(SureAsShip_Box_Packer::from_pounds($pounds), 2) : '';
+        };
         if (!$is_template && !empty($box['length'])) {
             $length = round(SureAsShip_Box_Packer::from_inches((float)$box['length']), 2);
             $width = round(SureAsShip_Box_Packer::from_inches((float)($box['width'] ?? 0)), 2);
             $height = round(SureAsShip_Box_Packer::from_inches((float)($box['height'] ?? 0)), 2);
-            $max_weight = round(SureAsShip_Box_Packer::from_pounds((float)($box['max_weight'] ?? 0)), 2);
+            $max_weight = $display_weight($box['max_weight'] ?? 0);
+            $empty_weight = $display_weight($box['empty_weight'] ?? 0);
         } else {
             $length = $box['length'] ?? '';
             $width = $box['width'] ?? '';
             $height = $box['height'] ?? '';
             $max_weight = $box['max_weight'] ?? '';
+            $empty_weight = $box['empty_weight'] ?? '';
         }
 
         $enabled = isset($box['enabled']) ? (bool)$box['enabled'] : true;
@@ -2001,7 +2024,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'length' => [$length, __('Length', 'sure-as-ship-for-woocommerce')],
             'width' => [$width, __('Width', 'sure-as-ship-for-woocommerce')],
             'height' => [$height, __('Height', 'sure-as-ship-for-woocommerce')],
-            'max_weight' => [$max_weight, __('Max weight', 'sure-as-ship-for-woocommerce')],
+            'max_weight' => [$max_weight, __('Max weight, box included (blank for no limit)', 'sure-as-ship-for-woocommerce')],
+            'empty_weight' => [$empty_weight, __('Empty weight, with packing material', 'sure-as-ship-for-woocommerce')],
         ];
         ?>
         <tr class="sureasship-box-row" data-index="<?php echo esc_attr((string) $index); ?>">
@@ -2058,10 +2082,38 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'width' => round(SureAsShip_Box_Packer::from_inches((float)$box['width']), 2),
                 'height' => round(SureAsShip_Box_Packer::from_inches((float)$box['height']), 2),
                 'max_weight' => round(SureAsShip_Box_Packer::from_pounds((float)$box['max_weight']), 2),
+                // The carriers' boxes say what they hold, not what the empty box weighs.
+                'empty_weight' => '',
             ];
         }
 
         return $display_boxes;
+    }
+
+    /**
+     * Boxes as saving the settings page again keeps them: each size and weight shown in the
+     * store's units to 2 decimals, as the page shows it, and kept in inches and pounds to 4
+     * (2.0.26's upgrade of boxes kept to 2 decimals). Ids, names and ticks are kept as they are.
+     *
+     * @param array<int|string, mixed> $boxes
+     * @return array<int, array<string, mixed>>
+     */
+    public static function boxes_as_resaved(array $boxes): array {
+        $out = [];
+        foreach ($boxes as $box) {
+            if (!is_array($box)) {
+                continue;
+            }
+            foreach (['length', 'width', 'height'] as $key) {
+                $box[$key] = round(SureAsShip_Box_Packer::to_inches(round(SureAsShip_Box_Packer::from_inches((float) ($box[$key] ?? 0)), 2)), 4);
+            }
+            foreach (['max_weight', 'empty_weight'] as $key) {
+                $pounds = (float) ($box[$key] ?? 0);
+                $box[$key] = $pounds > 0 ? round(SureAsShip_Box_Packer::to_pounds(round(SureAsShip_Box_Packer::from_pounds($pounds), 2)), 4) : 0.0;
+            }
+            $out[] = $box;
+        }
+        return $out;
     }
 
     /**
@@ -2085,6 +2137,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         // phpcs:enable WordPress.Security.NonceVerification.Missing
 
         $boxes = [];
+        $ids = [];
         foreach ($boxes_raw as $box) {
             if (!is_array($box)) {
                 continue;
@@ -2092,20 +2145,46 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $length = SureAsShip_Box_Packer::to_inches((float) ($box['length'] ?? 0));
             $width = SureAsShip_Box_Packer::to_inches((float) ($box['width'] ?? 0));
             $height = SureAsShip_Box_Packer::to_inches((float) ($box['height'] ?? 0));
+            // Blank = 0: no limit for Max Weight (box included), nothing added for Empty Weight.
             $max_weight = SureAsShip_Box_Packer::to_pounds((float) ($box['max_weight'] ?? 0));
+            $empty_weight = SureAsShip_Box_Packer::to_pounds((float) ($box['empty_weight'] ?? 0));
 
             // A box without all three dimensions cannot be packed into.
             if ($length <= 0 || $width <= 0 || $height <= 0) {
                 continue;
             }
 
+            // Every box keeps an id no other box has: Sure As Ship names the box a parcel was
+            // packed in by it. New rows used to take "custom_" plus their position, so deleting
+            // a box and adding another gave two boxes the same id.
+            $id = sanitize_key((string) ($box['id'] ?? ''));
+            while ($id === '' || isset($ids[$id])) {
+                $id = 'custom_' . strtolower(wp_generate_password(8, false, false));
+            }
+            $ids[$id] = true;
+            $name = sanitize_text_field((string) ($box['name'] ?? ''));
+
+            // A box whose empty weight reaches its max weight holds nothing (as the Shopify
+            // app's settings refuse it).
+            if ($max_weight > 0 && $empty_weight >= $max_weight) {
+                WC_Admin_Settings::add_error(sprintf(
+                    /* translators: %s: box name */
+                    __('Sure As Ship: the Empty Weight of "%s" must be less than its Max Weight, which includes the box, so its Empty Weight was not saved. Enter both again.', 'sure-as-ship-for-woocommerce'),
+                    $name !== '' ? $name : __('a box', 'sure-as-ship-for-woocommerce')
+                ));
+                $empty_weight = 0.0;
+            }
+
+            // Kept to 4 decimals so the page shows back exactly what was typed in the store's
+            // units; build_packing_config() sends them rounded as products are.
             $boxes[] = [
-                'id' => sanitize_key((string) ($box['id'] ?? '')) ?: 'custom_' . count($boxes),
-                'name' => sanitize_text_field((string) ($box['name'] ?? '')),
-                'length' => round($length, 2),
-                'width' => round($width, 2),
-                'height' => round($height, 2),
-                'max_weight' => round(max(0, $max_weight), 2),
+                'id' => $id,
+                'name' => $name,
+                'length' => round($length, 4),
+                'width' => round($width, 4),
+                'height' => round($height, 4),
+                'max_weight' => round(max(0, $max_weight), 4),
+                'empty_weight' => round(max(0, $empty_weight), 4),
                 'enabled' => !empty($box['enabled']),
             ];
         }

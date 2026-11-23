@@ -861,11 +861,9 @@ class SureAsShip_API {
      * units to the pounds/inches the API expects; the SERVER (CartPacker) packs.
      *
      * @param array $contents Each ['data' => WC_Product, 'quantity' => int].
-     * @return array<int,array{weight_lb: float, length_in: float, width_in: float, height_in: float}>
+     * @return array<int,array{ref: string, weight_lb: float, length_in: float, width_in: float, height_in: float}>
      */
     public function build_items(array $contents): array {
-        [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
-
         $items = [];
         foreach ($contents as $item) {
             $product = $item['data'] ?? null;
@@ -873,36 +871,83 @@ class SureAsShip_API {
                 continue;
             }
             $quantity = max(1, (int) ($item['quantity'] ?? 1));
-
-            // Weight: the product's own, else the default (already pounds).
-            $weight = floatval($product->get_weight());
-            $weight_lb = $weight > 0 ? $this->convert_weight($weight, 'lb') : $default_weight_lb;
-
-            // Dimensions are all-or-nothing, like the Shopify connector: a product with
-            // only some dimensions set uses the default box, never a mix of the two.
-            $length = floatval($product->get_length());
-            $width  = floatval($product->get_width());
-            $height = floatval($product->get_height());
-            $dims = ($length > 0 && $width > 0 && $height > 0)
-                ? [
-                    'length' => $this->convert_dimension($length, 'in'),
-                    'width'  => $this->convert_dimension($width, 'in'),
-                    'height' => $this->convert_dimension($height, 'in'),
-                ]
-                : $default_dims;
-
+            $unit = $this->packing_unit($product);
             for ($i = 0; $i < $quantity; $i++) {
-                $items[] = [
-                    // Floor every packed unit's weight at 0.1 lb, matching the Shopify
-                    // connector (RatesController/WebhooksController: max($weightLb, 0.1)).
-                    'weight_lb' => max($weight_lb, 0.1),
-                    'length_in' => $dims['length'],
-                    'width_in'  => $dims['width'],
-                    'height_in' => $dims['height'],
-                ];
+                $items[] = $unit;
             }
         }
         return $items;
+    }
+
+    /**
+     * One unit of a product as the server-side packer reads it: weight in pounds and
+     * dimensions in inches (the product's own, else the defaults), and a `ref` naming the
+     * product. Sure As Ship echoes the ref on a parcel that went at the product's own size
+     * because it fits none of the ticked boxes, so the plugin can say which product it was.
+     * The box check (SureAsShip_Box_Check) sends the same unit, so it checks exactly what
+     * an order sends.
+     *
+     * @param WC_Product $product
+     * @return array{ref: string, weight_lb: float, length_in: float, width_in: float, height_in: float}
+     */
+    public function packing_unit($product): array {
+        [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
+
+        // Weight: the product's own, else the default (already pounds).
+        $weight = floatval($product->get_weight());
+        $weight_lb = $weight > 0 ? $this->convert_weight($weight, 'lb') : $default_weight_lb;
+
+        // Dimensions are all-or-nothing, like the Shopify connector: a product with
+        // only some dimensions set uses the default box, never a mix of the two.
+        $length = floatval($product->get_length());
+        $width  = floatval($product->get_width());
+        $height = floatval($product->get_height());
+        $dims = ($length > 0 && $width > 0 && $height > 0)
+            ? [
+                'length' => $this->convert_dimension($length, 'in'),
+                'width'  => $this->convert_dimension($width, 'in'),
+                'height' => $this->convert_dimension($height, 'in'),
+            ]
+            : $default_dims;
+
+        return [
+            'ref'       => self::packing_ref($product),
+            // Floor every packed unit's weight at 0.1 lb, matching the Shopify
+            // connector (RatesController/WebhooksController: max($weightLb, 0.1)).
+            'weight_lb' => max($weight_lb, 0.1),
+            'length_in' => $dims['length'],
+            'width_in'  => $dims['width'],
+            'height_in' => $dims['height'],
+        ];
+    }
+
+    /** A unit's ref: woo-<product id>, or woo-v<variation id>, as the customs catalog names it. */
+    public static function packing_ref($product): string {
+        return ($product->is_type('variation') ? 'woo-v' : 'woo-') . $product->get_id();
+    }
+
+    /** The product a ref names, or null when it is not one of ours or is gone. */
+    public static function product_for_ref($ref): ?WC_Product {
+        if (!is_string($ref) || !preg_match('/^woo-v?(\d+)$/', $ref, $m)) {
+            return null;
+        }
+        $product = wc_get_product((int) $m[1]);
+        return $product instanceof WC_Product ? $product : null;
+    }
+
+    /**
+     * Ask Sure As Ship which of the ticked boxes each unit fits (POST /packing/check,
+     * 1 to 200 units), by the same rule the packer uses at checkout and at booking. The
+     * plugin keeps no copy of that rule, so the two can never disagree.
+     *
+     * @param array<int,array<string,mixed>> $units packing_unit() entries
+     * @return array|WP_Error
+     */
+    public function check_packing(array $units) {
+        if (!$this->is_configured()) {
+            return new WP_Error('not_configured', __('Enter your Sure As Ship API key and save the settings first.', 'sure-as-ship-for-woocommerce'));
+        }
+        return $this->request('POST', '/packing/check', ['items' => array_values($units), 'packing' => $this->build_packing_config()], 30);
     }
 
     /**
@@ -1129,6 +1174,9 @@ class SureAsShip_API {
      * Build the packing config the server (CartPacker) uses: mode + the merchant's
      * configured boxes (already stored in inches/pounds) + defaults. Box-packing is
      * optional — without configured boxes the server falls back to single_box (R6).
+     * Each box carries its id, name, max_weight (the most the packed box may weigh, the
+     * box included; 0 = no limit) and empty_weight (the empty box with its packing
+     * material, added to each parcel packed in it; 0 or missing = none).
      *
      * @return array{mode: string, custom_boxes: array, default_dims: array, default_weight: float}
      */
@@ -1138,9 +1186,19 @@ class SureAsShip_API {
         $boxes = [];
         foreach ((array) ($settings['boxes'] ?? []) as $box) {
             // Only boxes the merchant has switched on are packed into.
-            if (is_array($box) && !empty($box['enabled'])) {
-                $boxes[] = $box; // already inches/pounds
+            if (!is_array($box) || empty($box['enabled'])) {
+                continue;
             }
+            // Already inches/pounds. Rounded as packing_unit() rounds a product (0.1 in, 0.001 lb),
+            // so a product the same size as a box fits it: a 20 cm product went as 7.9 in and a
+            // 20 cm box as 7.87 in, and fit nothing.
+            $boxes[] = [
+                'length' => round((float) ($box['length'] ?? 0), 1),
+                'width' => round((float) ($box['width'] ?? 0), 1),
+                'height' => round((float) ($box['height'] ?? 0), 1),
+                'max_weight' => round((float) ($box['max_weight'] ?? 0), 3),
+                'empty_weight' => round((float) ($box['empty_weight'] ?? 0), 3),
+            ] + $box;
         }
 
         return [
@@ -1370,18 +1428,20 @@ class SureAsShip_API {
         $wc_unit = get_option('woocommerce_weight_unit', 'kg');
 
         // Convert to kg first
+        // The exact factors, the ones the box table converts with (SureAsShip_Box_Packer), so
+        // a product and a box of the same weight in the store's units weigh the same.
         $kg = match($wc_unit) {
             'kg' => $weight,
             'g' => $weight / 1000,
-            'lbs', 'lb' => $weight * 0.453592,
-            'oz' => $weight * 0.0283495,
+            'lbs', 'lb' => $weight * 0.45359237,
+            'oz' => $weight * 0.45359237 / 16,
             default => $weight,
         };
 
         // Convert to target
         return match($to_unit) {
             'kg' => round($kg, 3),
-            'lb', 'lbs' => round($kg / 0.453592, 3),
+            'lb', 'lbs' => round($kg / 0.45359237, 3),
             default => round($kg, 3),
         };
     }

@@ -31,6 +31,18 @@ class SureAsShip_API {
     public const PART_NUMBER_MAX = 64;
 
     /**
+     * Product meta: the boxes a product always ships in, its own (2026-11-24, Relaxacare's
+     * sauna, 315 lb in 2 boxes). A list of ['length','width','height','weight'] in the store's
+     * units, as the product's own weight and size are. Each unit sold ships as exactly these
+     * parcels, never packed into the store's boxes or with other items (store API
+     * items[].own_boxes). A variation with none of its own takes its parent's.
+     */
+    public const OWN_BOXES_META = '_sureasship_own_boxes';
+
+    /** The most boxes a product may ship in (the store API's limit). */
+    public const OWN_BOXES_MAX = 10;
+
+    /**
      * The API's code for a shipment booked with the other kind of key: a test key reading or
      * changing a live shipment, or a live key a test one (403). Its sentence says which key
      * booked it and what to do, so it is always shown as is (Jeff, 2026-10-31).
@@ -221,7 +233,7 @@ class SureAsShip_API {
         // Handle errors
         if ($status_code >= 400) {
             [$error_message, $error_code] = self::error_parts($decoded);
-            $error_message = $error_message ?? __('Unknown API error', 'sure-as-ship-for-woocommerce');
+            $error_message = $error_message !== null ? self::name_refs($error_message) : __('Unknown API error', 'sure-as-ship-for-woocommerce');
 
             return new WP_Error(
                 'api_error',
@@ -297,6 +309,19 @@ class SureAsShip_API {
             'body' => (string) wp_remote_retrieve_body($response),
             'content_type' => (string) wp_remote_retrieve_header($response, 'content-type'),
         ];
+    }
+
+    /**
+     * An API sentence with each product it names by our ref ("“woo-1003”", "“woo-v12”") named
+     * as the merchant knows it ("“Hot Tub”"). Sure As Ship names an item by the ref it was
+     * sent, as in a parcel over a carrier's limit: "packages[0].weight_lb exceeds the 150 lb
+     * maximum (“woo-1003”, box 1 of 1)". A ref whose product is gone stays as it was.
+     */
+    public static function name_refs(string $message): string {
+        return (string) preg_replace_callback('/“(woo-v?\d+)”/u', static function (array $m): string {
+            $product = self::product_for_ref($m[1]);
+            return $product ? '“' . wp_strip_all_tags($product->get_name()) . '”' : $m[0];
+        }, $message);
     }
 
     /**
@@ -880,33 +905,140 @@ class SureAsShip_API {
     }
 
     /**
+     * What a product is missing for its parcel to be known rather than guessed (2026-11-24,
+     * the hub's parity check after the Shopify run-through for Relaxacare, 85% of whose
+     * variants weigh 0): no weight, so the Default Weight is used; no size (any of length,
+     * width and height missing, since dimensions are all-or-nothing), so the Default
+     * Dimensions are. A variation with none of its own takes its parent's, as WooCommerce
+     * reads it. The one rule for auto-booking, the Book dialog and the box check.
+     *
+     * A product that ships in its own boxes is missing nothing, whatever its own weight and
+     * size: its parcels are those boxes, so nothing is guessed.
+     *
+     * @param WC_Product $product
+     * @return array{weight: bool, size: bool} true where it is missing
+     */
+    public static function missing_facts($product): array {
+        if (self::own_boxes($product) !== []) {
+            return ['weight' => false, 'size' => false];
+        }
+        return self::own_facts_missing($product);
+    }
+
+    /** Whether the product's own weight and size are missing, boxes aside (packing_unit's defaults). */
+    private static function own_facts_missing($product): array {
+        $dims = [floatval($product->get_length()), floatval($product->get_width()), floatval($product->get_height())];
+        return [
+            'weight' => floatval($product->get_weight()) <= 0,
+            'size'   => min($dims) <= 0,
+        ];
+    }
+
+    /**
+     * The boxes a product ships in, in the store's units: a variation's own, else its
+     * parent's. Only boxes Sure As Ship would take (own_box_problem); at most OWN_BOXES_MAX.
+     *
+     * @param WC_Product $product
+     * @return list<array{length: float, width: float, height: float, weight: float}>
+     */
+    public static function own_boxes($product): array {
+        $boxes = self::stored_own_boxes($product);
+        if ($boxes === [] && $product->is_type('variation')) {
+            $parent = wc_get_product($product->get_parent_id());
+            if ($parent instanceof WC_Product) {
+                $boxes = self::stored_own_boxes($parent);
+            }
+        }
+        return $boxes;
+    }
+
+    /** @return list<array{length: float, width: float, height: float, weight: float}> */
+    private static function stored_own_boxes(WC_Product $product): array {
+        $boxes = [];
+        foreach ((array) $product->get_meta(self::OWN_BOXES_META) as $row) {
+            if (is_array($row) && self::own_box_problem($row) === '') {
+                $boxes[] = [
+                    'length' => (float) $row['length'],
+                    'width'  => (float) $row['width'],
+                    'height' => (float) $row['height'],
+                    'weight' => (float) $row['weight'],
+                ];
+            }
+        }
+        return array_slice($boxes, 0, self::OWN_BOXES_MAX);
+    }
+
+    /**
+     * What is wrong with one of a product's boxes, in the store's units: '' when Sure As Ship
+     * would take it; 'missing' when a length, width, height or weight is blank, not a number
+     * or not above 0; 'too_small' when one rounds to 0 as sent (0.1 in, 0.001 lb), which the
+     * API refuses. Checked when the product is saved and again before sending, so a bad box
+     * never reaches /rates, whose 422 would leave the shopper with no rates at all.
+     *
+     * @param array<string,mixed> $row
+     */
+    public static function own_box_problem(array $row): string {
+        foreach (['length', 'width', 'height', 'weight'] as $key) {
+            $value = $row[$key] ?? null;
+            if (!is_numeric($value) || (float) $value <= 0 || !is_finite((float) $value)) {
+                return 'missing';
+            }
+        }
+        foreach (['length', 'width', 'height'] as $key) {
+            if (self::convert_dimension((float) $row[$key], 'in') <= 0) {
+                return 'too_small';
+            }
+        }
+        return self::convert_weight((float) $row['weight'], 'lb') <= 0 ? 'too_small' : '';
+    }
+
+    /**
+     * A product's boxes as the store API takes them (items[].own_boxes), in inches and
+     * pounds, converted and rounded as the product's own size and weight are.
+     *
+     * @param WC_Product $product
+     * @return list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>
+     */
+    public static function own_box_parcels($product): array {
+        return array_map(static fn(array $box) => [
+            'length_in' => self::convert_dimension($box['length'], 'in'),
+            'width_in'  => self::convert_dimension($box['width'], 'in'),
+            'height_in' => self::convert_dimension($box['height'], 'in'),
+            'weight_lb' => self::convert_weight($box['weight'], 'lb'),
+        ], self::own_boxes($product));
+    }
+
+    /**
      * One unit of a product as the server-side packer reads it: weight in pounds and
      * dimensions in inches (the product's own, else the defaults), and a `ref` naming the
      * product. Sure As Ship echoes the ref on a parcel that went at the product's own size
      * because it fits none of the ticked boxes, so the plugin can say which product it was.
      * The box check (SureAsShip_Box_Check) sends the same unit, so it checks exactly what
-     * an order sends.
+     * an order sends. A product that ships in its own boxes also carries them (own_boxes):
+     * Sure As Ship then ships the unit as exactly those parcels and does not pack its own
+     * weight and size, which are still sent as before.
      *
      * @param WC_Product $product
-     * @return array{ref: string, weight_lb: float, length_in: float, width_in: float, height_in: float}
+     * @return array{ref: string, weight_lb: float, length_in: float, width_in: float, height_in: float, own_boxes?: list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>}
      */
     public function packing_unit($product): array {
         [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
+        $missing = self::own_facts_missing($product);
 
         // Weight: the product's own, else the default (already pounds).
         $weight = floatval($product->get_weight());
-        $weight_lb = $weight > 0 ? $this->convert_weight($weight, 'lb') : $default_weight_lb;
+        $weight_lb = !$missing['weight'] ? self::convert_weight($weight, 'lb') : $default_weight_lb;
 
         // Dimensions are all-or-nothing, like the Shopify connector: a product with
         // only some dimensions set uses the default box, never a mix of the two.
         $length = floatval($product->get_length());
         $width  = floatval($product->get_width());
         $height = floatval($product->get_height());
-        $dims = ($length > 0 && $width > 0 && $height > 0)
+        $dims = !$missing['size']
             ? [
-                'length' => $this->convert_dimension($length, 'in'),
-                'width'  => $this->convert_dimension($width, 'in'),
-                'height' => $this->convert_dimension($height, 'in'),
+                'length' => self::convert_dimension($length, 'in'),
+                'width'  => self::convert_dimension($width, 'in'),
+                'height' => self::convert_dimension($height, 'in'),
             ]
             : $default_dims;
 
@@ -918,7 +1050,7 @@ class SureAsShip_API {
             'length_in' => $dims['length'],
             'width_in'  => $dims['width'],
             'height_in' => $dims['height'],
-        ];
+        ] + (($own = self::own_box_parcels($product)) !== [] ? ['own_boxes' => $own] : []);
     }
 
     /** A unit's ref: woo-<product id>, or woo-v<variation id>, as the customs catalog names it. */
@@ -971,8 +1103,12 @@ class SureAsShip_API {
             $unit_value = 1.00;
         }
 
-        // Per-unit weight in pounds; a weightless product declares half a pound.
+        // Per-unit weight in pounds: the product's own; else, for one that ships in its own
+        // boxes, the boxes' weights added up (the hub's rule too, 2026-11-24); else half a pound.
         $weight_lb = SureAsShip_Box_Packer::to_pounds((float) $product->get_weight());
+        if ($weight_lb <= 0) {
+            $weight_lb = array_sum(array_map(static fn(array $box) => SureAsShip_Box_Packer::to_pounds($box['weight']), self::own_boxes($product)));
+        }
         if ($weight_lb <= 0) {
             $weight_lb = 0.5;
         }
@@ -1217,7 +1353,7 @@ class SureAsShip_API {
      *
      * @return array{0: array{length: float, width: float, height: float}, 1: float}
      */
-    private function get_defaults_in_inches_pounds(): array {
+    public function get_defaults_in_inches_pounds(): array {
         $settings = get_option('woocommerce_sureasship_settings', []);
         $parts = array_map('floatval', explode('x', strtolower(str_replace(' ', '', (string) ($settings['default_dimensions'] ?? '12x8x6')))));
         $dims = (count($parts) === 3 && min($parts) > 0)
@@ -1424,7 +1560,7 @@ class SureAsShip_API {
     /**
      * Convert weight to target unit
      */
-    private function convert_weight(float $weight, string $to_unit = 'lb'): float {
+    private static function convert_weight(float $weight, string $to_unit = 'lb'): float {
         $wc_unit = get_option('woocommerce_weight_unit', 'kg');
 
         // Convert to kg first
@@ -1449,7 +1585,7 @@ class SureAsShip_API {
     /**
      * Convert dimension to target unit
      */
-    private function convert_dimension(float $dim, string $to_unit = 'in'): float {
+    private static function convert_dimension(float $dim, string $to_unit = 'in'): float {
         $wc_unit = get_option('woocommerce_dimension_unit', 'cm');
 
         // Convert to cm first

@@ -434,7 +434,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Default Weight (lb)', 'sure-as-ship-for-woocommerce'),
                 'type' => 'decimal',
                 'default' => '0.5',
-                'description' => __('Used for products with no weight, in pounds.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Used for products with no weight, in pounds. Automatic booking does not book an order with such a product: it would buy a label for a guessed parcel.', 'sure-as-ship-for-woocommerce'),
                 'desc_tip' => true,
             ],
             'default_dimensions' => [
@@ -443,7 +443,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 // Same 12x8x6 in fallback as the Shopify connector, so an unconfigured
                 // product quotes the same box on both surfaces.
                 'default' => '12x8x6',
-                'description' => __('Length x width x height in inches, used for products missing any dimension. Example: 12x8x6', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Length x width x height in inches, used for products missing any dimension. Automatic booking does not book an order with such a product. Example: 12x8x6', 'sure-as-ship-for-woocommerce'),
                 'desc_tip' => true,
             ],
             'booking_settings' => [
@@ -459,7 +459,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     'processing' => __('Book when order is Processing', 'sure-as-ship-for-woocommerce'),
                     'completed' => __('Book when order is Completed', 'sure-as-ship-for-woocommerce'),
                 ],
-                'description' => __('Books the service the customer chose at checkout, in the background, when the order reaches this status. With a live key each booking is charged to your Sure As Ship account.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Books the service the customer chose at checkout, in the background, when the order reaches this status. With a live key each booking is charged to your Sure As Ship account. An order with a product that has no weight or no size is not booked: an order note and a notice say which product, so you can add them and book it yourself.', 'sure-as-ship-for-woocommerce'),
             ],
             'auto_book_other_rates' => [
                 'title' => __('Orders at Your Own Rates', 'sure-as-ship-for-woocommerce'),

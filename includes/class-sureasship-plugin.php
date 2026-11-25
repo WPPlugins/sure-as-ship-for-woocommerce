@@ -121,6 +121,12 @@ final class SureAsShip_WooCommerce {
         add_action('woocommerce_product_options_shipping', [$this, 'render_product_customs_fields']);
         add_action('woocommerce_admin_process_product_object', [$this, 'save_product_customs_fields']);
 
+        // "Ships in its own boxes": under the product's and each variation's dimensions.
+        add_action('woocommerce_product_options_dimensions', [$this, 'render_product_own_boxes']);
+        add_action('woocommerce_admin_process_product_object', [$this, 'save_product_own_boxes']);
+        add_action('woocommerce_variation_options_dimensions', [$this, 'render_variation_own_boxes'], 10, 3);
+        add_action('woocommerce_admin_process_variation_object', [$this, 'save_variation_own_boxes'], 10, 2);
+
         // The customer's "Order shipped" email (WooCommerce > Settings > Emails), sent at
         // booking; and the tracking number in the Processing/Completed emails.
         add_filter('woocommerce_email_classes', [$this, 'register_emails']);
@@ -188,10 +194,15 @@ final class SureAsShip_WooCommerce {
      * the new warning would call too heavy. Each box is kept as saving the settings page
      * again would keep it (SureAsShip_Shipping_Method::boxes_as_resaved), so the merchant
      * need do nothing.
+     *
+     * 2.0.27: automatic booking refuses an order with a product that has no weight or no
+     * size, and the box check lists those products in every packing method. The settings
+     * page runs the check by itself on its next visit, so the merchant sees the list before
+     * an order is refused.
      */
     private function maybe_upgrade_settings(): void {
         $done = (string) get_option(self::SETTINGS_VERSION_OPTION, '0');
-        if (version_compare($done, '2.0.26', '>=')) {
+        if (version_compare($done, '2.0.27', '>=')) {
             return;
         }
         $settings = get_option('woocommerce_sureasship_settings');
@@ -220,6 +231,9 @@ final class SureAsShip_WooCommerce {
             }
             if ($changed) {
                 update_option('woocommerce_sureasship_settings', $settings, true);
+            }
+            if (version_compare($done, '2.0.27', '<')) {
+                update_option(SureAsShip_Box_Check::DUE_OPTION, 1, false);
             }
         }
         update_option(self::SETTINGS_VERSION_OPTION, SUREASSHIP_VERSION, true);
@@ -306,9 +320,15 @@ final class SureAsShip_WooCommerce {
         $section = isset($_GET['section']) ? sanitize_key(wp_unslash($_GET['section'])) : '';
         $is_settings = ($hook === 'woocommerce_page_wc-settings');
 
-        // The product editor needs only the regulated-goods notice script.
+        // The product editor needs only the regulated-goods notice and "Ships in its own boxes".
         $screen = function_exists('get_current_screen') ? get_current_screen() : null;
         if ($screen && $screen->base === 'post' && $screen->post_type === 'product') {
+            wp_enqueue_style(
+                'sureasship-product',
+                SUREASSHIP_PLUGIN_URL . 'assets/css/product.css',
+                [],
+                SUREASSHIP_VERSION
+            );
             wp_enqueue_script(
                 'sureasship-product',
                 SUREASSHIP_PLUGIN_URL . 'assets/js/product.js',
@@ -387,7 +407,7 @@ final class SureAsShip_WooCommerce {
                 'business_days' => __('%d business days', 'sure-as-ship-for-woocommerce'),
                 'business_day' => __('1 business day', 'sure-as-ship-for-woocommerce'),
                 'exporting' => __('Sending products to Sure As Ship...', 'sure-as-ship-for-woocommerce'),
-                'checking_boxes' => __('Checking products against your ticked boxes...', 'sure-as-ship-for-woocommerce'),
+                'checking_boxes' => __('Checking your products...', 'sure-as-ship-for-woocommerce'),
                 /* translators: 1: products checked so far, 2: products and variations in all */
                 'box_check_progress' => __('Checked %1$d of %2$d products and variations...', 'sure-as-ship-for-woocommerce'),
                 /* translators: 1: products and variations sent so far, 2: products and variations in the store */
@@ -1070,6 +1090,187 @@ final class SureAsShip_WooCommerce {
         }
     }
 
+    /** "Ships in its own boxes" on the product's Shipping tab, under its dimensions. */
+    public function render_product_own_boxes(): void {
+        global $product_object;
+        $product = $product_object instanceof WC_Product ? $product_object : wc_get_product((int) get_the_ID());
+        $saved = $product instanceof WC_Product ? (array) $product->get_meta(SureAsShip_API::OWN_BOXES_META) : [];
+        echo '<fieldset class="form-field sureasship-own-boxes">';
+        echo self::own_boxes_inner_html(
+            'sureasship_own_boxes',
+            'sureasship-own-boxes',
+            $saved,
+            __('Only for a product that always ships in its own box or boxes, such as one boxed by its maker. Enter each box as it ships: its size, and its weight with the product inside. Each one sold then ships as these boxes, never packed into your boxes or with other items. Leave it empty to pack the product as usual.', 'sure-as-ship-for-woocommerce')
+        ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in own_boxes_inner_html().
+        echo '</fieldset>';
+    }
+
+    /**
+     * "Ships in its own boxes" on a variation, under its dimensions.
+     *
+     * @param int $loop
+     * @param array $variation_data
+     * @param WP_Post $variation
+     */
+    public function render_variation_own_boxes($loop, $variation_data, $variation): void {
+        $product = wc_get_product($variation instanceof WP_Post ? $variation->ID : 0);
+        $saved = $product instanceof WC_Product ? (array) $product->get_meta(SureAsShip_API::OWN_BOXES_META) : [];
+        $loop = (int) $loop;
+        echo '<fieldset class="form-row form-row-full sureasship-own-boxes">';
+        echo self::own_boxes_inner_html(
+            'sureasship_own_boxes_variation[' . $loop . ']',
+            'sureasship-own-boxes-' . $loop,
+            $saved,
+            __('Only for a variation that always ships in its own box or boxes. Enter each box as it ships: its size, and its weight with the product inside. Each one sold then ships as these boxes, never packed into your boxes or with other items. Leave it empty to use the boxes on the product\'s Shipping tab, if it has any.', 'sure-as-ship-for-woocommerce')
+        ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in own_boxes_inner_html().
+        echo '</fieldset>';
+    }
+
+    /**
+     * The list's legend, description, table and buttons: the saved boxes, then blank rows up
+     * to OWN_BOXES_MAX, all but the first blank one hidden until "Add a box" shows it
+     * (assets/js/product.js). Every input is named for a screen reader ("Box 2 length (cm)").
+     *
+     * @param array<int,mixed> $saved The stored boxes, in the store's units
+     */
+    private static function own_boxes_inner_html(string $name, string $id, array $saved, string $description): string {
+        $dim = SureAsShip_Box_Packer::get_dimension_unit();
+        $weight = SureAsShip_Box_Packer::get_weight_unit();
+        $rows = array_values(array_filter($saved, 'is_array'));
+        $columns = [
+            /* translators: %s: the store's dimension unit, e.g. cm */
+            'length' => [sprintf(__('Length (%s)', 'sure-as-ship-for-woocommerce'), $dim), __('Box %1$d length (%2$s)', 'sure-as-ship-for-woocommerce'), $dim],
+            /* translators: %s: the store's dimension unit, e.g. cm */
+            'width'  => [sprintf(__('Width (%s)', 'sure-as-ship-for-woocommerce'), $dim), __('Box %1$d width (%2$s)', 'sure-as-ship-for-woocommerce'), $dim],
+            /* translators: %s: the store's dimension unit, e.g. cm */
+            'height' => [sprintf(__('Height (%s)', 'sure-as-ship-for-woocommerce'), $dim), __('Box %1$d height (%2$s)', 'sure-as-ship-for-woocommerce'), $dim],
+            /* translators: %s: the store's weight unit, e.g. kg */
+            'weight' => [sprintf(__('Weight (%s)', 'sure-as-ship-for-woocommerce'), $weight), __('Box %1$d weight (%2$s)', 'sure-as-ship-for-woocommerce'), $weight],
+        ];
+        $html = '<legend id="' . esc_attr($id) . '-legend">' . esc_html__('Ships in its own boxes', 'sure-as-ship-for-woocommerce') . '</legend>';
+        $html .= '<p class="description sureasship-own-boxes-description" id="' . esc_attr($id) . '-description">' . esc_html($description) . ' '
+            /* translators: %d: the most boxes a product may ship in */
+            . esc_html(sprintf(__('Up to %d boxes.', 'sure-as-ship-for-woocommerce'), SureAsShip_API::OWN_BOXES_MAX)) . '</p>';
+        $html .= '<table class="sureasship-own-boxes-table" aria-labelledby="' . esc_attr($id) . '-legend" aria-describedby="' . esc_attr($id) . '-description"><thead><tr>';
+        $html .= '<th scope="col">' . esc_html__('Box', 'sure-as-ship-for-woocommerce') . '</th>';
+        foreach ($columns as [$heading]) {
+            $html .= '<th scope="col">' . esc_html($heading) . '</th>';
+        }
+        $html .= '<td></td></tr></thead><tbody>';
+        $shown = count($rows) + 1;
+        for ($i = 0; $i < SureAsShip_API::OWN_BOXES_MAX; $i++) {
+            $row = $rows[$i] ?? [];
+            $html .= '<tr class="sureasship-own-box"' . ($i >= $shown ? ' hidden' : '') . '>';
+            /* translators: %d: the box's number in the list */
+            $html .= '<th scope="row">' . esc_html(sprintf(__('Box %d', 'sure-as-ship-for-woocommerce'), $i + 1)) . '</th>';
+            foreach ($columns as $key => [, $label, $unit]) {
+                $value = isset($row[$key]) && is_numeric($row[$key]) ? wc_format_localized_decimal((string) (float) $row[$key]) : '';
+                $html .= '<td><input type="text" inputmode="decimal" class="wc_input_decimal" size="6"'
+                    . ' name="' . esc_attr($name . '[' . $i . '][' . $key . ']') . '"'
+                    . ' value="' . esc_attr($value) . '"'
+                    /* translators: 1: the box's number in the list, 2: the unit, e.g. cm */
+                    . ' aria-label="' . esc_attr(sprintf($label, $i + 1, $unit)) . '"></td>';
+            }
+            $html .= '<td><button type="button" class="button sureasship-own-box-remove">'
+                /* translators: %d: the box's number in the list */
+                . esc_html(sprintf(__('Remove box %d', 'sure-as-ship-for-woocommerce'), $i + 1)) . '</button></td>';
+            $html .= '</tr>';
+        }
+        $html .= '</tbody></table>';
+        $html .= '<p class="sureasship-own-boxes-actions"><button type="button" class="button sureasship-own-box-add"' . ($shown >= SureAsShip_API::OWN_BOXES_MAX ? ' hidden' : '') . '>'
+            . esc_html__('Add a box', 'sure-as-ship-for-woocommerce') . '</button></p>';
+        return $html;
+    }
+
+    /**
+     * Keep the product's boxes from its edit form. Runs on
+     * woocommerce_admin_process_product_object, after WooCommerce has verified the nonce
+     * and the user's capability.
+     *
+     * @param WC_Product $product
+     */
+    public function save_product_own_boxes($product): void {
+        if (!$product instanceof WC_Product) {
+            return;
+        }
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WooCommerce verified the product save; each value is parsed as a number in store_own_boxes().
+        $posted = isset($_POST['sureasship_own_boxes']) ? wp_unslash($_POST['sureasship_own_boxes']) : null;
+        self::store_own_boxes($product, $posted);
+    }
+
+    /**
+     * Keep a variation's boxes. Runs on woocommerce_admin_process_variation_object, inside
+     * WooCommerce's variation save, which has checked the nonce and the user's capability.
+     *
+     * @param WC_Product_Variation $variation
+     * @param int $i The variation's place in the form
+     */
+    public function save_variation_own_boxes($variation, $i): void {
+        if (!$variation instanceof WC_Product) {
+            return;
+        }
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WooCommerce verified the variation save; each value is parsed as a number in store_own_boxes().
+        $all = isset($_POST['sureasship_own_boxes_variation']) && is_array($_POST['sureasship_own_boxes_variation']) ? wp_unslash($_POST['sureasship_own_boxes_variation']) : null;
+        self::store_own_boxes($variation, is_array($all) ? ($all[(int) $i] ?? []) : null);
+    }
+
+    /**
+     * Store the boxes a form sent: the complete rows Sure As Ship would take, in order, at most
+     * OWN_BOXES_MAX; an empty list removes them. A form without the list (quick edit, another
+     * form) changes nothing. A row with something typed that Sure As Ship would refuse is not
+     * kept, and the save says which and why (SureAsShip_API::own_box_problem).
+     *
+     * @param mixed $posted
+     */
+    private static function store_own_boxes(WC_Product $product, $posted): void {
+        if ($posted === null) {
+            return;
+        }
+        $kept = [];
+        $name = wp_strip_all_tags($product->get_name());
+        foreach (is_array($posted) ? array_values($posted) : [] as $n => $raw) {
+            if (!is_array($raw)) {
+                continue;
+            }
+            $row = [];
+            foreach (['length', 'width', 'height', 'weight'] as $key) {
+                $text = trim(sanitize_text_field((string) ($raw[$key] ?? '')));
+                $row[$key] = $text === '' ? '' : wc_format_decimal($text);
+            }
+            if (implode('', $row) === '') {
+                continue; // a blank row
+            }
+            $problem = SureAsShip_API::own_box_problem($row);
+            if ($problem !== '') {
+                WC_Admin_Meta_Boxes::add_error(esc_html(sprintf(
+                    $problem === 'too_small'
+                        /* translators: 1: the box's number in the list, 2: the product's name */
+                        ? __('Sure As Ship: box %1$d under Ships in its own boxes for “%2$s” was not saved: a size or weight is too small to send.', 'sure-as-ship-for-woocommerce')
+                        /* translators: 1: the box's number in the list, 2: the product's name */
+                        : __('Sure As Ship: box %1$d under Ships in its own boxes for “%2$s” was not saved: it needs a length, width, height and weight, each above 0.', 'sure-as-ship-for-woocommerce'),
+                    $n + 1,
+                    $name
+                )));
+                continue;
+            }
+            if (count($kept) === SureAsShip_API::OWN_BOXES_MAX) {
+                WC_Admin_Meta_Boxes::add_error(esc_html(sprintf(
+                    /* translators: 1: the most boxes a product may ship in, 2: the product's name */
+                    __('Sure As Ship: only the first %1$d boxes under Ships in its own boxes for “%2$s” were saved.', 'sure-as-ship-for-woocommerce'),
+                    SureAsShip_API::OWN_BOXES_MAX,
+                    $name
+                )));
+                break;
+            }
+            $kept[] = array_map('floatval', $row);
+        }
+        if ($kept === []) {
+            $product->delete_meta_data(SureAsShip_API::OWN_BOXES_META);
+        } else {
+            $product->update_meta_data(SureAsShip_API::OWN_BOXES_META, $kept);
+        }
+    }
+
     /**
      * Add meta box to order page
      */
@@ -1297,7 +1498,7 @@ final class SureAsShip_WooCommerce {
                                             <div class="sureasship-package-details">
                                                 <?php /* translators: %d: box number */ ?>
                                                 <strong><?php echo esc_html(sprintf(__('Box %d', 'sure-as-ship-for-woocommerce'), (int) ($piece['package_index'] ?? 0))); ?></strong>
-                                                <?php if (!empty($piece['box_name'])): ?><span class="sureasship-box-name">(<?php echo esc_html((string) $piece['box_name']); ?>)</span><?php endif; ?>
+                                                <?php if (!empty($piece['own_box'])): ?><span class="sureasship-box-name">(<?php echo esc_html((string) $piece['own_box']); ?>)</span><?php elseif (!empty($piece['box_name'])): ?><span class="sureasship-box-name">(<?php echo esc_html((string) $piece['box_name']); ?>)</span><?php endif; ?>
                                                 <?php if (!empty($piece['dimensions'])): ?><span class="sureasship-dims"><?php echo esc_html((string) $piece['dimensions']); ?></span><?php endif; ?>
                                                 <?php if (!empty($piece['weight'])): ?><span class="sureasship-weight"><?php echo esc_html((string) $piece['weight']); ?></span><?php endif; ?>
                                             </div>
@@ -1490,6 +1691,11 @@ final class SureAsShip_WooCommerce {
                         <div class="sureasship-package-info">
                             <h4><?php esc_html_e('Package Details', 'sure-as-ship-for-woocommerce'); ?></h4>
                             <p class="sureasship-package-summary"></p>
+                            <?php // The parcels as they would be booked (2026-11-24): the box, its size and weight. ?>
+                            <div class="sureasship-parcels sureasship-hidden">
+                                <p class="sureasship-parcels-heading" id="sureasship-parcels-heading"><?php esc_html_e('Ships as', 'sure-as-ship-for-woocommerce'); ?></p>
+                                <ul class="sureasship-parcels-list" aria-labelledby="sureasship-parcels-heading"></ul>
+                            </div>
                             <div id="sureasship-packing-warnings" class="sureasship-packing-warnings notice notice-warning inline sureasship-hidden"></div>
                         </div>
                         <fieldset class="sureasship-rates-list">

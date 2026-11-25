@@ -17,6 +17,12 @@
  * Whether a product fits is always Sure As Ship's answer (POST /packing/check, the same
  * rule its packer uses at checkout and at booking). The plugin keeps no copy of the rule.
  *
+ * The same check lists, in every packing method, the products with no weight or no size
+ * (2026-11-24, the hub's parity check after the Shopify run-through for Relaxacare): they
+ * are quoted at the Default Weight or Default Dimensions, and automatic booking refuses an
+ * order with one, so the merchant hears of them before an order does. That needs no request:
+ * SureAsShip_API::missing_facts() reads the product.
+ *
  * @package SureAsShip_WooCommerce
  */
 
@@ -86,8 +92,9 @@ class SureAsShip_Box_Check {
 
     /**
      * After the settings page saves: when the boxes or a packing setting changed, the last
-     * answers no longer hold, so they are dropped, and under "Pack into my boxes" with a box
-     * ticked the page checks every product again as soon as it reloads.
+     * answers no longer hold, so they are dropped and the page checks every product again as
+     * soon as it reloads (against the boxes under "Pack into my boxes" with a box ticked, and
+     * for a missing weight or size whatever the packing method).
      */
     public static function after_settings_save(array $before, array $after): void {
         $changed = false;
@@ -102,24 +109,32 @@ class SureAsShip_Box_Check {
         }
         delete_option(self::OPTION);
         delete_option(self::QUEUE_OPTION);
-        if (self::packs_into_boxes($after) && self::has_ticked_box($after)) {
-            update_option(self::DUE_OPTION, 1, false);
-        } else {
-            delete_option(self::DUE_OPTION);
-        }
+        update_option(self::DUE_OPTION, 1, false);
+    }
+
+    /** Whether a check asks Sure As Ship about the boxes: "Pack into my boxes" with a box ticked. */
+    public static function checks_boxes(?array $settings = null): bool {
+        $settings = $settings ?? self::settings();
+        return self::packs_into_boxes($settings) && self::has_ticked_box($settings);
+    }
+
+    /** The check button's words, which the messages that point to it repeat. */
+    public static function button_label(?array $settings = null): string {
+        return self::checks_boxes($settings)
+            ? __('Check products against my boxes', 'sure-as-ship-for-woocommerce')
+            : __('Check products for a missing weight or size', 'sure-as-ship-for-woocommerce');
     }
 
     /**
      * A product was saved (its size or weight may have changed): check it in the background,
-     * with every other product saved meanwhile, 200 to a request. Only under "Pack into my
-     * boxes" with a box ticked, and with an API key.
+     * with every other product saved meanwhile, 200 to a request. With an API key; against
+     * the boxes only under "Pack into my boxes" with a box ticked.
      *
      * @param int $product_id
      */
     public function queue_product($product_id): void {
         $product_id = (int) $product_id;
-        if ($product_id <= 0 || !self::packs_into_boxes() || !self::has_ticked_box()
-            || !function_exists('as_enqueue_async_action') || !function_exists('as_next_scheduled_action')) {
+        if ($product_id <= 0 || !function_exists('as_enqueue_async_action') || !function_exists('as_next_scheduled_action')) {
             return;
         }
         $api = SureAsShip()->api;
@@ -143,7 +158,7 @@ class SureAsShip_Box_Check {
             return;
         }
         $api = SureAsShip()->api;
-        if (!self::packs_into_boxes() || !self::has_ticked_box() || !$api instanceof SureAsShip_API || !$api->is_configured()) {
+        if (!$api instanceof SureAsShip_API || !$api->is_configured()) {
             delete_option(self::QUEUE_OPTION);
             return;
         }
@@ -192,7 +207,9 @@ class SureAsShip_Box_Check {
             'complete'   => false,
             'checked'    => 0, // products checked by the last full check
             'last_units' => 0,
+            'boxes'      => false, // whether the last full check asked about the ticked boxes
             'problems'   => [], // ref => ['product_id', 'reason']
+            'guessed'    => [], // ref => ['product_id', 'weight', 'size']: no weight or no size
             'error'      => null,
         ];
     }
@@ -202,9 +219,11 @@ class SureAsShip_Box_Check {
     }
 
     /**
-     * Check these products and fold the answers in: one that fits leaves the list, one that
-     * fits no ticked box joins it, one that no longer ships is forgotten. On a failed request
-     * the state carries the error and nothing else changes.
+     * Check these products and fold the answers in: one with no weight or no size joins that
+     * list, one with both leaves it; under "Pack into my boxes" with a box ticked, one that
+     * fits leaves the box list and one that fits no ticked box joins it; one that no longer
+     * ships is forgotten. On a failed request the state carries the error and the box list
+     * is unchanged.
      *
      * @param int[] $ids
      */
@@ -213,13 +232,21 @@ class SureAsShip_Box_Check {
         foreach ($ids as $id) {
             $product = wc_get_product($id);
             if (!SureAsShip_Catalog_Export::exportable($product)) {
-                unset($state['problems']['woo-' . $id], $state['problems']['woo-v' . $id]);
+                unset($state['problems']['woo-' . $id], $state['problems']['woo-v' . $id], $state['guessed']['woo-' . $id], $state['guessed']['woo-v' . $id]);
                 continue;
+            }
+            $ref = SureAsShip_API::packing_ref($product);
+            $missing = SureAsShip_API::missing_facts($product);
+            if ($missing['weight'] || $missing['size']) {
+                $state['guessed'][$ref] = ['product_id' => $product->get_id()] + $missing;
+            } else {
+                unset($state['guessed'][$ref]);
             }
             $units[] = $api->packing_unit($product);
         }
         $state['last_units'] = 0;
-        if ($units === []) {
+        if ($units === [] || !self::checks_boxes()) {
+            $state['last_units'] = count($units);
             $state['error'] = null;
             return $state;
         }
@@ -276,17 +303,17 @@ class SureAsShip_Box_Check {
         if (!$api instanceof SureAsShip_API || !$api->is_configured()) {
             wp_send_json_error(['message' => __('Enter your Sure As Ship API key and save the settings first.', 'sure-as-ship-for-woocommerce')]);
         }
-        if (!self::has_ticked_box()) {
-            wp_send_json_error(['message' => __('No box is ticked. Tick the boxes you ship in under Box Sizes, save, then check again.', 'sure-as-ship-for-woocommerce')]);
-        }
-
         $state = self::state();
         if ($page === 1) {
             delete_option(self::DUE_OPTION);
             delete_option(self::QUEUE_OPTION);
-            $state = ['run' => str_replace('-', '', wp_generate_uuid4()), 'started_at' => time()] + self::empty_state();
+            $state = ['run' => str_replace('-', '', wp_generate_uuid4()), 'started_at' => time(), 'boxes' => self::checks_boxes()] + self::empty_state();
         } elseif ($run === '' || $run !== $state['run']) {
-            wp_send_json_error(['message' => __('Another check started in the meantime. Choose Check products against my boxes to start again.', 'sure-as-ship-for-woocommerce')]);
+            wp_send_json_error(['message' => sprintf(
+                /* translators: %s: the check button's words */
+                __('Another check started in the meantime. Choose %s to start again.', 'sure-as-ship-for-woocommerce'),
+                self::button_label()
+            )]);
         }
 
         $chunk = SureAsShip_Catalog_Export::page_ids($page);
@@ -362,13 +389,38 @@ class SureAsShip_Box_Check {
         return sprintf(esc_html($text), $name_html, esc_html($details));
     }
 
-    /** The listed products that still exist and ship. */
+    /**
+     * The listed products that still exist and ship, leaving out one that now ships in its
+     * own boxes (read again now: a variation takes its parent's, which a check of the
+     * variation alone would not see until the next check).
+     */
     private static function listed(array $state): array {
         $listed = [];
         foreach ((array) $state['problems'] as $ref => $problem) {
             $product = SureAsShip_API::product_for_ref((string) $ref);
-            if ($product && SureAsShip_Catalog_Export::exportable($product)) {
+            if ($product && SureAsShip_Catalog_Export::exportable($product) && SureAsShip_API::own_boxes($product) === []) {
                 $listed[(string) $ref] = ['product' => $product, 'reason' => (string) ($problem['reason'] ?? '')];
+            }
+        }
+        return $listed;
+    }
+
+    /**
+     * The listed products with no weight or no size that still exist, ship and still miss
+     * one (read again now, so a product fixed since leaves the list at once).
+     *
+     * @return array<string, array{product: WC_Product, weight: bool, size: bool}>
+     */
+    private static function listed_guessed(array $state): array {
+        $listed = [];
+        foreach ((array) ($state['guessed'] ?? []) as $ref => $unused) {
+            $product = SureAsShip_API::product_for_ref((string) $ref);
+            if (!$product || !SureAsShip_Catalog_Export::exportable($product)) {
+                continue;
+            }
+            $missing = SureAsShip_API::missing_facts($product);
+            if ($missing['weight'] || $missing['size']) {
+                $listed[(string) $ref] = ['product' => $product] + $missing;
             }
         }
         return $listed;
@@ -376,34 +428,70 @@ class SureAsShip_Box_Check {
 
     /** One sentence for the status line when a check finishes. */
     public static function summary_text(array $state): string {
+        $guessed = count(self::listed_guessed($state));
+        if (empty($state['boxes'])) {
+            if ($guessed === 0) {
+                return sprintf(
+                    /* translators: %d: products checked */
+                    _n('%d product checked: it has a weight and a size.', '%d products checked: every one has a weight and a size.', (int) $state['checked'], 'sure-as-ship-for-woocommerce'),
+                    (int) $state['checked']
+                );
+            }
+            return self::checked_text((int) $state['checked']) . ' ' . sprintf(
+                /* translators: %d: of the products checked, those with no weight or no size */
+                _n('%d has no weight or no size.', '%d have no weight or no size.', $guessed, 'sure-as-ship-for-woocommerce'),
+                $guessed
+            );
+        }
+
         $count = count(self::listed($state));
         if ($count === 0) {
-            return sprintf(
+            $text = sprintf(
                 /* translators: %d: products checked */
                 _n('%d product checked: it fits one of your ticked boxes.', '%d products checked: every one fits one of your ticked boxes.', (int) $state['checked'], 'sure-as-ship-for-woocommerce'),
                 (int) $state['checked']
             );
+        } else {
+            // Each count picks its own plural ("50 products checked: 1 fits none ...").
+            $text = self::checked_text((int) $state['checked']) . ' ' . sprintf(
+                /* translators: %d: of the products checked, those that fit no ticked box */
+                _n('%d fits none of your ticked boxes.', '%d fit none of your ticked boxes.', $count, 'sure-as-ship-for-woocommerce'),
+                $count
+            );
         }
-        return sprintf(
-            /* translators: 1: products checked, 2: of them, products that fit no ticked box */
-            _n('%1$d product checked: %2$d fits none of your ticked boxes.', '%1$d products checked: %2$d fit none of your ticked boxes.', $count, 'sure-as-ship-for-woocommerce'),
-            (int) $state['checked'],
-            $count
-        );
+        if ($guessed > 0) {
+            $text .= ' ' . sprintf(
+                /* translators: %d: products with no weight or no size */
+                _n('%d has no weight or no size.', '%d have no weight or no size.', $guessed, 'sure-as-ship-for-woocommerce'),
+                $guessed
+            );
+        }
+        return $text;
+    }
+
+    /** "50 products checked:", the start of the summary when some are listed. */
+    private static function checked_text(int $checked): string {
+        /* translators: %d: products checked */
+        return sprintf(_n('%d product checked:', '%d products checked:', $checked, 'sure-as-ship-for-woocommerce'), $checked);
     }
 
     /** Under Box Sizes: the button, a status line, and the last check's answers. */
     public static function panel_html(): string {
         $settings = self::settings();
-        $auto = (bool) get_option(self::DUE_OPTION, false) && self::packs_into_boxes($settings) && self::has_ticked_box($settings);
+        $api = SureAsShip()->api;
+        $auto = (bool) get_option(self::DUE_OPTION, false) && $api instanceof SureAsShip_API && $api->is_configured();
         ob_start();
         ?>
         <div class="sureasship-box-check" id="sureasship-box-check" data-auto="<?php echo $auto ? '1' : '0'; ?>">
             <?php if (self::packs_into_boxes($settings) && !self::has_ticked_box($settings)): ?>
                 <div class="notice notice-warning inline"><p><?php esc_html_e('Pack into my boxes is chosen, but no box is ticked, so every order is packed as one parcel, its items stacked, with no box weight. Tick the boxes you ship in, then save.', 'sure-as-ship-for-woocommerce'); ?></p></div>
             <?php endif; ?>
-            <button type="button" class="button button-secondary sureasship-check-boxes"><?php esc_html_e('Check products against my boxes', 'sure-as-ship-for-woocommerce'); ?></button>
-            <p class="description"><?php esc_html_e('Checks every product that ships against your ticked boxes, as last saved, and lists any that fit none of them: those ship at their own size and weight, with no box weight. It also runs by itself after you save a change to your boxes or packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
+            <button type="button" class="button button-secondary sureasship-check-boxes"><?php echo esc_html(self::button_label($settings)); ?></button>
+            <?php if (self::checks_boxes($settings)): ?>
+                <p class="description"><?php esc_html_e('Checks every product that ships against your ticked boxes, as last saved, and lists any that fit none of them: those ship at their own size and weight, with no box weight. It also lists any product with no weight or no size. It runs by itself after you save a change to your boxes or packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
+            <?php else: ?>
+                <p class="description"><?php esc_html_e('Checks every product that ships and lists any with no weight or no size: those are quoted at your Default Weight or Default Dimensions, and automatic booking does not book an order with one. It runs by itself after you save a change to your packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
+            <?php endif; ?>
             <p class="sureasship-box-check-status" role="status" aria-live="polite"></p>
             <div class="sureasship-box-check-results"><?php echo self::results_html(self::state()); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in results_html(). ?></div>
         </div>
@@ -414,9 +502,11 @@ class SureAsShip_Box_Check {
     /** The last check's answers, escaped. Empty before any check. */
     public static function results_html(array $state): string {
         $listed = self::listed($state);
-        if (empty($state['checked_at']) && $listed === []) {
+        $guessed = self::listed_guessed($state);
+        if (empty($state['checked_at']) && $listed === [] && $guessed === []) {
             return '';
         }
+        $label = self::button_label();
         ob_start();
 
         if (!empty($state['checked_at'])) {
@@ -434,12 +524,17 @@ class SureAsShip_Box_Check {
 
         if (!empty($state['error'])) {
             echo '<div class="notice notice-error inline"><p>' . esc_html(sprintf(
-                /* translators: %s: the error Sure As Ship or the connection gave */
-                __('The check stopped: %s Choose Check products against my boxes to try again.', 'sure-as-ship-for-woocommerce'),
-                rtrim((string) $state['error'], '.') . '.'
+                /* translators: 1: the error Sure As Ship or the connection gave, 2: the check button's words */
+                __('The check stopped: %1$s Choose %2$s to try again.', 'sure-as-ship-for-woocommerce'),
+                rtrim((string) $state['error'], '.') . '.',
+                $label
             )) . '</p></div>';
         } elseif (!empty($state['started_at']) && empty($state['complete'])) {
-            echo '<div class="notice notice-warning inline"><p>' . esc_html__('The last check did not finish, so some products were not checked. Choose Check products against my boxes to check them all.', 'sure-as-ship-for-woocommerce') . '</p></div>';
+            echo '<div class="notice notice-warning inline"><p>' . esc_html(sprintf(
+                /* translators: %s: the check button's words */
+                __('The last check did not finish, so some products were not checked. Choose %s to check them all.', 'sure-as-ship-for-woocommerce'),
+                $label
+            )) . '</p></div>';
         }
 
         if ($listed !== []) {
@@ -464,11 +559,33 @@ class SureAsShip_Box_Check {
             }
         }
 
+        if ($guessed !== []) {
+            echo '<h4>' . esc_html(sprintf(
+                /* translators: %d: number of products */
+                _n('%d product has no weight or no size', '%d products have no weight or no size', count($guessed), 'sure-as-ship-for-woocommerce'),
+                count($guessed)
+            )) . '</h4>';
+            echo '<p>' . esc_html__('Each is quoted at your Default Weight or Default Dimensions instead, and automatic booking does not book an order with one: it would buy a label for a guessed parcel. Add the weight and size on the product\'s Shipping tab.', 'sure-as-ship-for-woocommerce') . '</p>';
+            echo '<ul class="sureasship-box-check-guessed">';
+            foreach (array_slice($guessed, 0, self::LIST_LIMIT, true) as $item) {
+                echo '<li>' . self::guessed_html($item['product'], $item['weight'], $item['size']) . '</li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in guessed_html().
+            }
+            echo '</ul>';
+            if (count($guessed) > self::LIST_LIMIT) {
+                echo '<p>' . esc_html(sprintf(
+                    /* translators: 1: products listed, 2: products with no weight or no size */
+                    __('Showing the first %1$d of %2$d.', 'sure-as-ship-for-woocommerce'),
+                    self::LIST_LIMIT,
+                    count($guessed)
+                )) . '</p>';
+            }
+        }
+
         return (string) ob_get_clean();
     }
 
-    /** One listed product: its name (linked to where it is edited) and SKU, why, and its size and weight. */
-    private static function product_html(WC_Product $product, string $reason): string {
+    /** A listed product's name, linked to where it is edited, and its SKU. Escaped. */
+    private static function name_html(WC_Product $product): string {
         // A variation is edited on its parent's page (the Variations tab).
         $edit_id = $product->get_parent_id() ?: $product->get_id();
         $name = '<a href="' . esc_url(admin_url('post.php?post=' . $edit_id . '&action=edit')) . '">' . esc_html(wp_strip_all_tags($product->get_name())) . '</a>';
@@ -476,7 +593,153 @@ class SureAsShip_Box_Check {
             /* translators: %s: product SKU */
             $name .= ' <span class="sureasship-box-check-sku">' . esc_html(sprintf(__('(SKU %s)', 'sure-as-ship-for-woocommerce'), $product->get_sku())) . '</span>';
         }
-        return self::list_sentence($reason, $name, self::product_size_text($product));
+        return $name;
+    }
+
+    /** One listed product: its name (linked to where it is edited) and SKU, why, and its size and weight. */
+    private static function product_html(WC_Product $product, string $reason): string {
+        return self::list_sentence($reason, self::name_html($product), self::product_size_text($product));
+    }
+
+    /** One product with no weight or no size: what it is missing, and the half it has, as entered. */
+    private static function guessed_html(WC_Product $product, bool $no_weight, bool $no_size): string {
+        $name = self::name_html($product);
+        if ($no_weight && $no_size) {
+            /* translators: %s: product name */
+            return sprintf(esc_html__('%s has no weight and no size.', 'sure-as-ship-for-woocommerce'), $name);
+        }
+        if ($no_weight) {
+            $size = implode(' × ', array_map(static fn($d) => self::number((float) $d, 2), [$product->get_length(), $product->get_width(), $product->get_height()])) . ' ' . SureAsShip_Box_Packer::get_dimension_unit();
+            /* translators: 1: product name, 2: its size as entered, e.g. 60 × 40 × 20 cm */
+            return sprintf(esc_html__('%1$s has no weight: %2$s.', 'sure-as-ship-for-woocommerce'), $name, esc_html($size));
+        }
+        $weight = self::number((float) $product->get_weight(), 3) . ' ' . SureAsShip_Box_Packer::get_weight_unit();
+        /* translators: 1: product name, 2: its weight as entered, e.g. 3 kg */
+        return sprintf(esc_html__('%1$s has no size: %2$s.', 'sure-as-ship-for-woocommerce'), $name, esc_html($weight));
+    }
+
+    // ------------------------------------------------------------------
+    // A guessed parcel, and the parcels as they would be booked (2026-11-24)
+    // ------------------------------------------------------------------
+
+    /**
+     * Why automatic booking did not book an order: a product in it has no weight or no size,
+     * so its parcel would be a guess (Jeff, 2026-11-24, through the hub: "Wording is fine").
+     * The Shopify app says the same with its own places (missingFactsRefusal). Plain text.
+     *
+     * @param array<int, array{name: string, weight: bool, size: bool}> $guessed SureAsShip_Order_Handler::guessed_products()
+     */
+    public static function refusal_sentence(array $guessed): string {
+        $first = $guessed[0];
+        $more = count($guessed) - 1;
+        if ($first['weight'] && $first['size']) {
+            /* translators: %s: product name */
+            $what = sprintf(__('“%s” has no weight or size', 'sure-as-ship-for-woocommerce'), $first['name']);
+        } elseif ($first['weight']) {
+            /* translators: %s: product name */
+            $what = sprintf(__('“%s” has no weight', 'sure-as-ship-for-woocommerce'), $first['name']);
+        } else {
+            /* translators: %s: product name */
+            $what = sprintf(__('“%s” has no size', 'sure-as-ship-for-woocommerce'), $first['name']);
+        }
+        if ($more > 0) {
+            $what .= sprintf(
+                /* translators: %d: how many other products in the order miss a weight or a size */
+                _n(', and %d more product is missing one too', ', and %d more products are missing one too', $more, 'sure-as-ship-for-woocommerce'),
+                $more
+            );
+            $fix = __('Add them on each product\'s Shipping tab', 'sure-as-ship-for-woocommerce');
+        } elseif ($first['weight'] && $first['size']) {
+            $fix = __('Add them on the product\'s Shipping tab', 'sure-as-ship-for-woocommerce');
+        } else {
+            $fix = __('Add it on the product\'s Shipping tab', 'sure-as-ship-for-woocommerce');
+        }
+        /* translators: 1: which product misses what, 2: where to add it */
+        return sprintf(__('Automatic booking would have to guess the parcel: %1$s. %2$s, then book the order with Book with Sure As Ship.', 'sure-as-ship-for-woocommerce'), $what, $fix);
+    }
+
+    /**
+     * The Book dialog's sentence for a product whose weight or size is the default, in the
+     * Shopify app's words with the plugin's (missingFactSentence). Plain text.
+     *
+     * @param array{name: string, weight: bool, size: bool} $fact
+     * @param array{0: array{length: float, width: float, height: float}, 1: float} $defaults SureAsShip_API::get_defaults_in_inches_pounds()
+     */
+    public static function guessed_sentence(array $fact, array $defaults): string {
+        [$dims, $weight_lb] = $defaults;
+        $weight = self::number((float) $weight_lb, 2) . ' lb';
+        $size = self::size_in((float) $dims['length'], (float) $dims['width'], (float) $dims['height']);
+        if ($fact['weight'] && $fact['size']) {
+            /* translators: 1: product name, 2: the Default Weight, e.g. 0.5 lb, 3: the Default Dimensions, e.g. 12 × 8 × 6 in */
+            return sprintf(__('“%1$s” has no weight and no size, so it’s booked at your default weight, %2$s, and packed as your default size, %3$s.', 'sure-as-ship-for-woocommerce'), $fact['name'], $weight, $size);
+        }
+        return $fact['weight']
+            /* translators: 1: product name, 2: the Default Weight, e.g. 0.5 lb */
+            ? sprintf(__('“%1$s” has no weight, so it’s booked at your default weight, %2$s.', 'sure-as-ship-for-woocommerce'), $fact['name'], $weight)
+            /* translators: 1: product name, 2: the Default Dimensions, e.g. 12 × 8 × 6 in */
+            : sprintf(__('“%1$s” has no size, so it’s packed as your default size, %2$s.', 'sure-as-ship-for-woocommerce'), $fact['name'], $size);
+    }
+
+    /**
+     * The parcels as Sure As Ship packed them for the quote, one line each, for the Book
+     * dialog's "Ships as": the box (or "No box"), its size and its weight with the box's
+     * Empty Weight, in inches and pounds as booked ("Mailer box: 7.9 × 5.9 × 4.7 in, 2.76 lb").
+     * Empty from a Sure As Ship that does not send `packages` on /rates. Plain text.
+     *
+     * @param mixed $packages The /rates answer's packages
+     * @return string[]
+     */
+    public static function parcel_lines($packages): array {
+        $lines = [];
+        foreach (is_array($packages) ? $packages : [] as $package) {
+            if (!is_array($package)) {
+                continue;
+            }
+            $box = trim(wp_strip_all_tags((string) ($package['box_name'] ?? '')));
+            $own = self::own_box_label($package);
+            if ($own !== '') {
+                $label = $own;
+            } elseif ($box === '') {
+                $label = __('No box', 'sure-as-ship-for-woocommerce');
+            } elseif (preg_match('/\bbox\b/iu', $box)) {
+                $label = $box; // "Medium Box", not "Medium Box box"
+            } else {
+                /* translators: %s: the merchant's name for a box, e.g. Mailer */
+                $label = sprintf(__('%s box', 'sure-as-ship-for-woocommerce'), $box);
+            }
+            $lines[] = sprintf(
+                /* translators: 1: the box, e.g. Mailer box, 2: its size, e.g. 12 × 9 × 6 in, 3: its weight, e.g. 0.9 lb */
+                __('%1$s: %2$s, %3$s', 'sure-as-ship-for-woocommerce'),
+                $label,
+                self::size_in((float) ($package['length_in'] ?? 0), (float) ($package['width_in'] ?? 0), (float) ($package['height_in'] ?? 0)),
+                self::number((float) ($package['weight_lb'] ?? 0), 2) . ' lb'
+            );
+        }
+        return $lines;
+    }
+
+    /**
+     * A parcel that is one of a product's own boxes (Ships in its own boxes), named as a
+     * merchant reads it: "“Sauna”, box 1 of 2". '' for any other parcel, and from a Sure As
+     * Ship that does not say (no piece and pieces).
+     *
+     * @param array<string,mixed> $package A packed parcel from /rates or create
+     */
+    public static function own_box_label(array $package): string {
+        $piece = $package['piece'] ?? null;
+        $pieces = $package['pieces'] ?? null;
+        if (!is_numeric($piece) || !is_numeric($pieces) || (int) $piece < 1 || (int) $pieces < 1) {
+            return '';
+        }
+        $product = SureAsShip_API::product_for_ref($package['item_ref'] ?? null);
+        $name = $product ? wp_strip_all_tags($product->get_name()) : __('A product', 'sure-as-ship-for-woocommerce');
+        /* translators: 1: the product's name, 2: which of its boxes, 3: how many boxes it ships in */
+        return sprintf(__('“%1$s”, box %2$d of %3$d', 'sure-as-ship-for-woocommerce'), $name, (int) $piece, (int) $pieces);
+    }
+
+    /** A size in inches as a merchant reads it: "12 × 8 × 6 in". */
+    private static function size_in(float $length, float $width, float $height): string {
+        return implode(' × ', array_map(static fn($d) => self::number($d, 2), [$length, $width, $height])) . ' in';
     }
 
     /** The product's size and weight as the merchant entered them, in the store's units. */
@@ -510,6 +773,10 @@ class SureAsShip_Box_Check {
         $lines = [];
         foreach (is_array($packages) ? $packages : [] as $package) {
             if (!is_array($package)) {
+                continue;
+            }
+            // One of a product's own boxes: shipped as it was set, not because it fit no box.
+            if (self::own_box_label($package) !== '') {
                 continue;
             }
             $reason = is_string($package['unboxed_reason'] ?? null) ? $package['unboxed_reason'] : '';
@@ -550,9 +817,12 @@ class SureAsShip_Box_Check {
         return wc_format_localized_decimal($text);
     }
 
-    /** While any product fits no ticked box under "Pack into my boxes": say so, with a link to the list. */
+    /**
+     * While any product fits no ticked box under "Pack into my boxes", and while automatic
+     * booking is on and any product has no weight or no size: say so, with a link to the list.
+     */
     public function admin_notice(): void {
-        if (!current_user_can('manage_woocommerce') || !self::packs_into_boxes()) {
+        if (!current_user_can('manage_woocommerce')) {
             return;
         }
         $screen = function_exists('get_current_screen') ? get_current_screen() : null;
@@ -564,19 +834,36 @@ class SureAsShip_Box_Check {
         if (isset($_GET['section']) && sanitize_key(wp_unslash($_GET['section'])) === 'sureasship') {
             return;
         }
-        $count = count(self::listed(self::state()));
-        if ($count === 0) {
-            return;
-        }
-        printf(
-            '<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p></div>',
-            esc_html(sprintf(
-                /* translators: %d: number of products */
-                _n('Sure As Ship: %d product fits none of your ticked boxes, so it ships at its own size and weight, with no box weight.', 'Sure As Ship: %d products fit none of your ticked boxes, so they ship at their own size and weight, with no box weight.', $count, 'sure-as-ship-for-woocommerce'),
-                $count
-            )),
+        $state = self::state();
+        $link = sprintf(
+            ' <a href="%s">%s</a>',
             esc_url(admin_url('admin.php?page=wc-settings&tab=shipping&section=sureasship#sureasship-box-check')),
             esc_html__('See which', 'sure-as-ship-for-woocommerce')
         );
+        $count = self::packs_into_boxes() ? count(self::listed($state)) : 0;
+        if ($count > 0) {
+            printf(
+                '<div class="notice notice-warning"><p>%s%s</p></div>',
+                esc_html(sprintf(
+                    /* translators: %d: number of products */
+                    _n('Sure As Ship: %d product fits none of your ticked boxes, so it ships at its own size and weight, with no box weight.', 'Sure As Ship: %d products fit none of your ticked boxes, so they ship at their own size and weight, with no box weight.', $count, 'sure-as-ship-for-woocommerce'),
+                    $count
+                )),
+                $link // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+            );
+        }
+        $auto_book = (string) (self::settings()['auto_book'] ?? 'no');
+        $guessed = in_array($auto_book, ['processing', 'completed'], true) ? count(self::listed_guessed($state)) : 0;
+        if ($guessed > 0) {
+            printf(
+                '<div class="notice notice-warning"><p>%s%s</p></div>',
+                esc_html(sprintf(
+                    /* translators: %d: number of products */
+                    _n('Sure As Ship: %d product has no weight or no size, so automatic booking does not book an order with it.', 'Sure As Ship: %d products have no weight or no size, so automatic booking does not book an order with one of them.', $guessed, 'sure-as-ship-for-woocommerce'),
+                    $guessed
+                )),
+                $link // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+            );
+        }
     }
 }

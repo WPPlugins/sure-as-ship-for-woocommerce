@@ -401,6 +401,16 @@
     font-weight: 500;
 }
 
+.sureasship-parcels-heading {
+    margin: 8px 0 2px;
+    font-weight: 600;
+}
+
+.sureasship-parcels-list {
+    margin: 0 0 0 18px;
+    list-style: disc;
+}
+
 /* Rates List */
 .sureasship-rates-list h4 {
     margin: 0 0 12px 0;

@@ -661,8 +661,16 @@
             $modal.find('.sureasship-quote-result').removeClass('sureasship-hidden');
             $modal.find('.sureasship-package-summary').text(data.package_summary || '');
 
-            // A product that fits none of the ticked boxes: said beside the parcels, and read
-            // with the services, since focus goes straight to them.
+            // The parcels as Sure As Ship packed them for the quote, one line each.
+            var $parcels = $modal.find('.sureasship-parcels-list').empty();
+            var parcels = data.parcels || [];
+            parcels.forEach(function (parcel) {
+                $('<li></li>').text(parcel).appendTo($parcels);
+            });
+            $modal.find('.sureasship-parcels').toggleClass('sureasship-hidden', !parcels.length);
+
+            // What is guessed, and a product that fits none of the ticked boxes: said beside the
+            // parcels, and read with the services, since focus goes straight to them.
             var $packing = $modal.find('.sureasship-packing-warnings').empty();
             var packingWarnings = data.packing_warnings || [];
             packingWarnings.forEach(function (warning) {

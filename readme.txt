@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.0.26
+Stable tag: 2.0.27
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -137,6 +137,13 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.27 =
+* Changed: Automatic booking no longer books an order with a product that has no weight or no size. It used to book it at your Default Weight or Default Dimensions, buying a label for a guessed parcel that the carrier then measures and bills. An order note and a notice now say which product, so you can add its weight and size on its Shipping tab and book the order with Book with Sure As Ship. Booking by hand still books it at the defaults
+* New: The Book dialog lists the parcels as they would be booked, under "Ships as": the box, its size and its weight with the box's Empty Weight. It also says which products have no weight or no size, and the default they are booked at
+* New: The check under Box Sizes also lists every product with no weight or no size, whatever the packing method. It runs by itself on your first visit to the settings after this update. While automatic booking is on and any product is listed, the Products, Orders, Settings and Plugins screens say so
+* New: "Ships in its own boxes", on a product's Shipping tab and on each variation, for a product that always ships in its own box or boxes, such as one boxed by its maker. Enter each box as it ships, up to 10: its size, and its weight with the product inside. Each one sold then ships as exactly those boxes, never packed into your boxes or with other items, under every packing choice. A variation with none of its own uses the product's. Such a product is booked automatically even with no weight or size of its own, the Book dialog names each box ("“Sauna”, box 1 of 2"), and customs declares the boxes' weight when the product has none
+* Fix: The check's summary counts in the right plural ("50 products checked: 1 fits none of your ticked boxes")
 
 = 2.0.26 =
 * New: Each box under Box Sizes has an Empty Weight, for the box with its tape and packing material. It is added to the weight of every parcel packed in that box, and your product weights stay as they are for customs. Max Weight is now the most the packed box may weigh, the box included, and a blank Max Weight means no limit. An Empty Weight that is not less than the Max Weight is refused
@@ -332,6 +339,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.27 =
+Automatic booking no longer books an order with a product that has no weight or no size, and the settings list those products. The Book dialog shows the parcels it will book. A product can ship in its own boxes.
 
 = 2.0.26 =
 Boxes have an empty weight, the packing choices say what they do, and you are warned when a product fits none of your ticked boxes.

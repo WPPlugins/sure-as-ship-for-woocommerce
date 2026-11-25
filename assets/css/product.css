@@ -1,0 +1,37 @@
+/* Sure As Ship - product edit screen: "Ships in its own boxes". */
+.sureasship-own-boxes [hidden] {
+    display: none !important;
+}
+.sureasship-own-boxes .sureasship-own-boxes-description {
+    display: block;
+    margin: 0 0 6px 0;
+    padding: 0;
+}
+.sureasship-own-boxes-table {
+    border-collapse: collapse;
+    margin: 0 0 4px 0;
+}
+.sureasship-own-boxes-table th,
+.sureasship-own-boxes-table td {
+    padding: 2px 8px 2px 0;
+    text-align: left;
+    vertical-align: middle;
+}
+.sureasship-own-boxes-table thead th {
+    font-weight: 600;
+}
+.sureasship-own-boxes-table tbody th {
+    font-weight: normal;
+    white-space: nowrap;
+}
+#woocommerce-product-data .sureasship-own-boxes-table input[type="text"] {
+    width: 6.5em !important;
+    min-width: 6.5em;
+    float: none;
+    margin: 0;
+    box-sizing: border-box;
+}
+.sureasship-own-boxes .sureasship-own-boxes-actions {
+    margin: 4px 0 0 0;
+    padding: 0;
+}

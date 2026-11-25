@@ -582,13 +582,22 @@ class SureAsShip_Order_Handler {
             return;
         }
 
-        if ($this->get_order_rate_data($order)) {
-            $result = $this->book_shipment($order);
-        } elseif (self::books_other_rates() && $this->is_other_rate_order($order)) {
-            $result = $this->book_cheapest_tracked($order);
-        } else {
+        $books_choice = (bool) $this->get_order_rate_data($order);
+        if (!$books_choice && !(self::books_other_rates() && $this->is_other_rate_order($order))) {
             $order->add_order_note(__('Sure As Ship auto-booking skipped: this order was placed at the fallback rate because Sure As Ship could not quote it. Use "Book with Sure As Ship" on the order screen to choose a service.', 'sure-as-ship-for-woocommerce'));
             return;
+        }
+        // A product with no weight or no size would be booked at the Default Weight or
+        // Dimensions: a label bought for a guessed parcel, which the carrier re-measures and
+        // bills (2026-11-24, the hub's parity check; the Shopify app refuses the same). Never
+        // retried: nothing changes until the merchant adds them and books by hand.
+        $guessed = $this->guessed_products($order);
+        if ($guessed !== []) {
+            $result = new WP_Error('product_details_missing', SureAsShip_Box_Check::refusal_sentence($guessed), ['status' => 422]);
+        } elseif ($books_choice) {
+            $result = $this->book_shipment($order);
+        } else {
+            $result = $this->book_cheapest_tracked($order);
         }
         if (!is_wp_error($result)) {
             $order->delete_meta_data('_sureasship_auto_book_attempts');
@@ -820,6 +829,24 @@ class SureAsShip_Order_Handler {
             }
         }
         return $list;
+    }
+
+    /**
+     * The products in this order whose parcel would be a guess: no weight, or no size
+     * (SureAsShip_API::missing_facts), one entry per product, in order.
+     *
+     * @return array<int, array{name: string, weight: bool, size: bool}>
+     */
+    public function guessed_products(WC_Order $order): array {
+        $guessed = [];
+        foreach ($this->build_order_item_list($order) as $line) {
+            $product = $line['data'];
+            $missing = SureAsShip_API::missing_facts($product);
+            if ($missing['weight'] || $missing['size']) {
+                $guessed[$product->get_id()] = ['name' => wp_strip_all_tags($product->get_name())] + $missing;
+            }
+        }
+        return array_values($guessed);
     }
 
     /**
@@ -1218,6 +1245,8 @@ class SureAsShip_Order_Handler {
                 'dimensions' => sprintf('%.1f×%.1f×%.1f in', (float) ($package['length_in'] ?? 0), (float) ($package['width_in'] ?? 0), (float) ($package['height_in'] ?? 0)),
                 'weight' => sprintf('%.2f lb', (float) ($package['weight_lb'] ?? 0)),
                 'box_name' => $package['box_name'] ?? null,
+                // One of a product's own boxes: "“Sauna”, box 1 of 2", else ''.
+                'own_box' => is_array($package) ? SureAsShip_Box_Check::own_box_label($package) : '',
             ];
         }
         $package_count = max(1, count($packed));
@@ -1886,14 +1915,22 @@ class SureAsShip_Order_Handler {
             $total_weight += (float) ($pkg['weight_lb'] ?? 0);
         }
 
+        // A product with no weight or no size, quoted at the defaults (booking it by hand from
+        // here is the merchant's choice; auto-booking refuses it).
+        $defaults = $this->api->get_defaults_in_inches_pounds();
+        $guessed_lines = array_map(static fn($fact) => SureAsShip_Box_Check::guessed_sentence($fact, $defaults), $this->guessed_products($order));
+
         // The server packs items into boxes; this summary reports the item (unit)
-        // count + total weight — the box count is known only after booking.
+        // count + total weight, and `parcels` the parcels Sure As Ship packed for the quote.
         return [
             'rates' => $formatted_rates,
             'selected_key' => $selected ? $selected['key'] : '',
-            // A product that fits none of the ticked boxes, from the packages Sure As Ship
-            // rated, said before anything is booked. Plain text, inserted with .text().
-            'packing_warnings' => SureAsShip_Box_Check::unboxed_lines($response['packages'] ?? []),
+            // What is guessed, and a product that fits none of the ticked boxes (from the
+            // packages Sure As Ship rated), said before anything is booked. Plain text,
+            // inserted with .text().
+            'packing_warnings' => array_merge($guessed_lines, SureAsShip_Box_Check::unboxed_lines($response['packages'] ?? [])),
+            // The parcels as they would be booked, one line each: the box, its size and weight.
+            'parcels' => SureAsShip_Box_Check::parcel_lines($response['packages'] ?? []),
             'package_summary' => sprintf(
                 /* translators: 1: number of items, 2: total weight in pounds */
                 _n('%1$d item, %2$.2f lb', '%1$d items, %2$.2f lb', count($items), 'sure-as-ship-for-woocommerce'),

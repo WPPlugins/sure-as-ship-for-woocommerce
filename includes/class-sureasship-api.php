@@ -886,7 +886,7 @@ class SureAsShip_API {
      * units to the pounds/inches the API expects; the SERVER (CartPacker) packs.
      *
      * @param array $contents Each ['data' => WC_Product, 'quantity' => int].
-     * @return array<int,array{ref: string, weight_lb: float, length_in: float, width_in: float, height_in: float}>
+     * @return array<int,array<string,mixed>> packing_unit() entries, one per unit
      */
     public function build_items(array $contents): array {
         $items = [];
@@ -1019,38 +1019,79 @@ class SureAsShip_API {
      * weight and size, which are still sent as before.
      *
      * @param WC_Product $product
-     * @return array{ref: string, weight_lb: float, length_in: float, width_in: float, height_in: float, own_boxes?: list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>}
+     * @return array{ref: string, sku: string, weight_lb: float, length_in: float, width_in: float, height_in: float, own_boxes?: list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>}
      */
     public function packing_unit($product): array {
         [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
-        $missing = self::own_facts_missing($product);
-
-        // Weight: the product's own, else the default (already pounds).
-        $weight = floatval($product->get_weight());
-        $weight_lb = !$missing['weight'] ? self::convert_weight($weight, 'lb') : $default_weight_lb;
-
-        // Dimensions are all-or-nothing, like the Shopify connector: a product with
-        // only some dimensions set uses the default box, never a mix of the two.
-        $length = floatval($product->get_length());
-        $width  = floatval($product->get_width());
-        $height = floatval($product->get_height());
-        $dims = !$missing['size']
-            ? [
-                'length' => self::convert_dimension($length, 'in'),
-                'width'  => self::convert_dimension($width, 'in'),
-                'height' => self::convert_dimension($height, 'in'),
-            ]
+        $own = self::own_measures($product);
+        // Dimensions are all-or-nothing, like the Shopify connector: a product with only some
+        // dimensions set uses the default box, never a mix of the two (own_measures).
+        $dims = $own['length_in'] !== null
+            ? ['length' => $own['length_in'], 'width' => (float) $own['width_in'], 'height' => (float) $own['height_in']]
             : $default_dims;
 
         return [
             'ref'       => self::packing_ref($product),
+            // The catalogue key the customs lines use, so Sure As Ship can record which products
+            // each booked package holds (shipment_packages.meta.contents, 2026-11-26). Packing ignores it.
+            'sku'       => self::catalog_key($product),
             // Floor every packed unit's weight at 0.1 lb, matching the Shopify
             // connector (RatesController/WebhooksController: max($weightLb, 0.1)).
-            'weight_lb' => max($weight_lb, 0.1),
+            'weight_lb' => max($own['weight_lb'] ?? $default_weight_lb, 0.1),
             'length_in' => $dims['length'],
             'width_in'  => $dims['width'],
             'height_in' => $dims['height'],
-        ] + (($own = self::own_box_parcels($product)) !== [] ? ['own_boxes' => $own] : []);
+        ] + (($boxes = self::own_box_parcels($product)) !== [] ? ['own_boxes' => $boxes] : []);
+    }
+
+    /**
+     * A product's own weight in pounds and size in inches, exactly as packing_unit() sends them
+     * (converted, rounded, the weight floored at 0.1 lb), with null where the product has none, which
+     * is where packing_unit() puts in the Default Weight or Default Dimensions. A size is all three
+     * sides or none. A variation with none of its own has its parent's, as WooCommerce reads it.
+     *
+     * @param WC_Product $product
+     * @return array{weight_lb: ?float, length_in: ?float, width_in: ?float, height_in: ?float}
+     */
+    public static function own_measures($product): array {
+        $missing = self::own_facts_missing($product);
+        return [
+            'weight_lb' => $missing['weight'] ? null : max(self::convert_weight(floatval($product->get_weight()), 'lb'), 0.1),
+            'length_in' => $missing['size'] ? null : self::convert_dimension(floatval($product->get_length()), 'in'),
+            'width_in'  => $missing['size'] ? null : self::convert_dimension(floatval($product->get_width()), 'in'),
+            'height_in' => $missing['size'] ? null : self::convert_dimension(floatval($product->get_height()), 'in'),
+        ];
+    }
+
+    /**
+     * What a product ships as, for Sure As Ship's product catalogue (POST /products/customs,
+     * "Send all products", 2026-11-26): its own weight and size and the boxes it ships in, the
+     * very values checkout packs it from (own_measures, own_box_parcels), never the Default Weight
+     * or Default Dimensions. Every key is always there, null when unknown: Sure As Ship replaces all
+     * five on each send, so a weight taken off in WooCommerce is taken off there too.
+     *
+     * @param WC_Product $product
+     * @return array{weight_lb: ?float, length_in: ?float, width_in: ?float, height_in: ?float, own_boxes: ?list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>}
+     */
+    public static function shipping_facts($product): array {
+        $boxes = self::own_box_parcels($product);
+        return self::own_measures($product) + ['own_boxes' => $boxes !== [] ? $boxes : null];
+    }
+
+    /**
+     * The key Sure As Ship's product catalogue knows a product by, on its customs lines, its cart
+     * items and "Send all products": the SKU (a variation without one has its parent's, as
+     * WooCommerce reads it), else woo-<id> or woo-v<variation id>, prefixed so it cannot match a real
+     * numeric SKU. The API keeps each product's U.S. customs answers by it, as Shopify's shopify-v<id>.
+     *
+     * @param WC_Product $product
+     */
+    public static function catalog_key($product): string {
+        $sku = trim((string) $product->get_sku());
+        if ($sku === '') {
+            $sku = ($product->is_type('variation') ? 'woo-v' : 'woo-') . $product->get_id();
+        }
+        return mb_substr($sku, 0, 128);
     }
 
     /** A unit's ref: woo-<product id>, or woo-v<variation id>, as the customs catalog names it. */
@@ -1158,37 +1199,37 @@ class SureAsShip_API {
             $mfr = strtoupper(trim((string) $parent->get_meta('_sureasship_country_of_manufacture')));
         }
 
-        // The SKU (a variation without one gets its parent's), else woo-<id> or
-        // woo-v<variation id>, prefixed so it cannot match a real numeric SKU. The API
-        // keeps each product's U.S. customs answers by it, as Shopify's shopify-v<id>.
-        $sku = trim((string) $product->get_sku());
-        if ($sku === '') {
-            $sku = ($product->is_type('variation') ? 'woo-v' : 'woo-') . $product->get_id();
-        }
         $url = (string) $product->get_permalink();
 
         return [
             'description' => $product->get_name() ?: ($with_defaults ? ($default_description ?: 'Merchandise') : ''),
             'harmonized_code' => $hs !== '' ? $hs : ($default_hs_code !== '' ? $default_hs_code : null),
             'country_of_manufacture' => $mfr !== '' ? $mfr : $default_country_of_mfr,
-            'sku' => mb_substr($sku, 0, 128),
+            'sku' => self::catalog_key($product),
         ] + (preg_match('#^https?://#i', $url) ? ['product_url' => $url] : [])
           + $this->eu_product_ids($product, $parent)
           + $this->us_customs_answers($product, $parent);
     }
 
     /**
-     * Send products to Sure As Ship's customs product catalog ("Send all products"): 1 to 200 per
-     * call. Each answer says whether the product is stored and what it still needs.
+     * Send products to Sure As Ship's product catalog ("Send all products"): 1 to 200 per call.
+     * Each answer says whether the product is stored and what it still needs. With $with_packing,
+     * the call also names the store (`store`) and carries its packing, the very object /rates gets
+     * (`packing`: the packing method and the ticked boxes), which replaces the boxes this store sent
+     * before (2026-11-26).
      *
      * @param array<int,array<string,mixed>> $products The POST /products/customs shape
      * @return array|WP_Error
      */
-    public function export_customs_products(array $products) {
+    public function export_customs_products(array $products, bool $with_packing = false) {
         if (!$this->is_configured()) {
             return new WP_Error('not_configured', __('Enter your Sure As Ship API key and save the settings first.', 'sure-as-ship-for-woocommerce'));
         }
-        return $this->request('POST', '/products/customs', ['products' => array_values($products)], 60);
+        $body = ['products' => array_values($products), 'store' => ['platform' => 'woocommerce', 'name' => home_url()]];
+        if ($with_packing) {
+            $body['packing'] = $this->build_packing_config();
+        }
+        return $this->request('POST', '/products/customs', $body, 60);
     }
 
     /**

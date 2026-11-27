@@ -154,12 +154,12 @@
                 }
                 var untracked = $('#' + $list.data('untracked-id')).is(':checked') || String($list.data('default-untracked')) === '1';
                 var zoneLanes = $list.data('zone-lanes');
-                zoneLanes = $.isArray(zoneLanes) ? zoneLanes : null;
+                zoneLanes = Array.isArray(zoneLanes) ? zoneLanes : null;
 
                 $list.find('input.sureasship-service-offer').each(function () {
                     var $box = $(this);
                     var carrier = String($box.data('carrier') || '');
-                    var lanes = $.trim(String($box.data('lanes') || '')).split(/\s+/);
+                    var lanes = String($box.data('lanes') || '').trim().split(/\s+/);
                     var reaches = !zoneLanes || lanes[0] === '' || $.grep(lanes, function (lane) {
                         return zoneLanes.indexOf(lane) !== -1;
                     }).length > 0;
@@ -246,7 +246,7 @@
                     shown = [];
                     $.each(perTable, function (carrier, byCheapest) {
                         var count = function (kind) {
-                            var raw = $.trim(String($('#' + countsKey + '_' + carrier + '_' + kind).val() || ''));
+                            var raw = String($('#' + countsKey + '_' + carrier + '_' + kind).val() || '').trim();
                             var fallback = (defaults[carrier] || {})[kind];
                             var n = parseInt(raw === '' && fallback !== undefined ? fallback : raw, 10);
                             return isNaN(n) || n < 0 ? 0 : Math.min(n, 5);
@@ -258,7 +258,7 @@
                         });
                     });
                 } else {
-                    var raw = $.trim(String($max.val() || ''));
+                    var raw = String($max.val() || '').trim();
                     var fallback = String($example.data('default-max'));
                     var max = parseInt(raw === '' && fallback !== '' && fallback !== 'undefined' ? fallback : raw, 10);
                     max = isNaN(max) || max < 0 ? 0 : Math.min(max, 20);

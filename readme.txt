@@ -2,9 +2,9 @@
 Contributors: sureasship
 Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 2.0.27
+Stable tag: 2.0.28
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -137,6 +137,14 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.28 =
+* New: "Send all products to Sure As Ship" also sends each product's weight, size and own boxes, with your packing method and ticked boxes, so a shipment booked on the Sure As Ship website is packed as your checkout packs it. Only each product's own measurements are sent, never the Default Weight or Default Dimensions. A weight or size you take off a product is taken off on Sure As Ship at the next send
+* New: After a send, the settings page lists the products that need a weight or size, apart from the customs answers, and says which of your boxes Sure As Ship could not take
+* New: Each booking tells Sure As Ship which products went in each package
+* Fix: The settings page and the Book dialog work with jQuery 4, which WordPress plans for version 7.3
+* Fix: The debug log no longer shows a "translation loading was triggered too early" notice after an update
+* Tested up to WordPress 7.2 and WooCommerce 11.3
 
 = 2.0.27 =
 * Changed: Automatic booking no longer books an order with a product that has no weight or no size. It used to book it at your Default Weight or Default Dimensions, buying a label for a guessed parcel that the carrier then measures and bills. An order note and a notice now say which product, so you can add its weight and size on its Shipping tab and book the order with Book with Sure As Ship. Booking by hand still books it at the defaults
@@ -339,6 +347,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.28 =
+"Send all products to Sure As Ship" also sends each product's weight, size and own boxes, with your packing method and ticked boxes, and the settings list the products that need a weight or size. Tested up to WordPress 7.2.
 
 = 2.0.27 =
 Automatic booking no longer books an order with a product that has no weight or no size, and the settings list those products. The Book dialog shows the parcels it will book. A product can ship in its own boxes.

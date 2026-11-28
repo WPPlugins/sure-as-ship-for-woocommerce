@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 2.0.28
+Stable tag: 2.0.29
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -137,6 +137,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.29 =
+* New: Carriers for Pickup, under Carrier Pickup, replaces Enable Pickup. Tick the carriers that should collect your orders. A shipment with any other carrier is not picked up, so you drop it off. A store with pickups on gets every carrier ticked, so nothing changes until you untick one
 
 = 2.0.28 =
 * New: "Send all products to Sure As Ship" also sends each product's weight, size and own boxes, with your packing method and ticked boxes, so a shipment booked on the Sure As Ship website is packed as your checkout packs it. Only each product's own measurements are sent, never the Default Weight or Default Dimensions. A weight or size you take off a product is taken off on Sure As Ship at the next send
@@ -347,6 +350,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.29 =
+Choose which carriers pick up your orders under Carriers for Pickup. A store with pickups on keeps them for every carrier.
 
 = 2.0.28 =
 "Send all products to Sure As Ship" also sends each product's weight, size and own boxes, with your packing method and ticked boxes, and the settings list the products that need a weight or size. Tested up to WordPress 7.2.

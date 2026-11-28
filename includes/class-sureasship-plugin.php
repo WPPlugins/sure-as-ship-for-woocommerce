@@ -199,10 +199,16 @@ final class SureAsShip_WooCommerce {
      * size, and the box check lists those products in every packing method. The settings
      * page runs the check by itself on its next visit, so the merchant sees the list before
      * an order is refused.
+     *
+     * 2.0.29: the one "Enable Pickup" switch became "Carriers for Pickup", a box for each
+     * carrier (Blaine, 2026-11-28). A store with pickups on gets all four ticked, so every
+     * shipment is still picked up; one with pickups off gets none. The switch is then
+     * dropped, so the boxes are the only answer. This runs after the handling time is
+     * carried over, which reads the switch.
      */
     private function maybe_upgrade_settings(): void {
         $done = (string) get_option(self::SETTINGS_VERSION_OPTION, '0');
-        if (version_compare($done, '2.0.27', '>=')) {
+        if (version_compare($done, '2.0.29', '>=')) {
             return;
         }
         $settings = get_option('woocommerce_sureasship_settings');
@@ -227,6 +233,11 @@ final class SureAsShip_WooCommerce {
             }
             if (version_compare($done, '2.0.26', '<') && is_array($settings['boxes'] ?? null) && $settings['boxes'] !== []) {
                 $settings['boxes'] = SureAsShip_Shipping_Method::boxes_as_resaved($settings['boxes']);
+                $changed = true;
+            }
+            if (!array_key_exists('pickup_carriers', $settings) || array_key_exists('pickup_enabled', $settings)) {
+                $settings['pickup_carriers'] = SureAsShip_Shipping_Method::pickup_carriers_from($settings);
+                unset($settings['pickup_enabled']);
                 $changed = true;
             }
             if ($changed) {

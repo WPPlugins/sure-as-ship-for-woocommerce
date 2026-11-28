@@ -778,9 +778,10 @@ class SureAsShip_Order_Handler {
     }
 
     /**
-     * Build the global carrier-pickup request from plugin settings, or null when
-     * pickup is off. Sent for every carrier; the API schedules the stop and bills any
-     * pickup fee to the merchant (reported as pickup_fee_cents on the booking).
+     * Build the carrier-pickup request from plugin settings, or null when the booked
+     * line's carrier is not ticked under Carriers for Pickup (none ticked: no pickups).
+     * The API schedules the stop and bills any pickup fee to the merchant (reported as
+     * pickup_fee_cents on the booking).
      *
      * The pickup day counts from the ORDER, not from booking: the API takes the day the
      * order ships with its handling time (the checkout estimate's own rule) from
@@ -788,11 +789,11 @@ class SureAsShip_Order_Handler {
      * order booked by hand after packing is collected when its shoppers were told, not
      * the handling time again after booking.
      */
-    private function build_pickup_request(array $from, WC_Order $order): ?array {
-        $s = get_option('woocommerce_sureasship_settings', []);
-        if (($s['pickup_enabled'] ?? 'no') !== 'yes') {
+    private function build_pickup_request(array $from, WC_Order $order, string $carrier): ?array {
+        if (!in_array(strtolower($carrier), SureAsShip_Shipping_Method::pickup_carriers(), true)) {
             return null;
         }
+        $s = get_option('woocommerce_sureasship_settings', []);
         $pickup = [
             'enabled' => true,
             'address' => $from,
@@ -1108,20 +1109,22 @@ class SureAsShip_Order_Handler {
         $from = $this->build_from_address($origin_id);
         $to = $this->build_to_address($order);
 
+        $carrier = (string) ($rate_data['courier_code'] ?? 'canadapost');
+
         $shipment_data = [
             // E-Commerce API create() contract: 'carrier' + 'service' (the customer's
             // checkout selection). The API does NOT alias courier_code/service_code.
-            'carrier' => $rate_data['courier_code'] ?? 'canadapost',
+            'carrier' => $carrier,
             'service' => $rate_data['service_code'] ?? '',
             'from' => $from,
             'to' => $to,
             'items' => $this->api->build_items($this->build_order_item_list($order)),
             'packing' => $this->api->build_packing_config(),
-            // Global shipping options + carrier pickup come from plugin settings and
-            // apply to every booking. Residential is classified by the API from the
-            // delivery address, so it is not sent here.
+            // Global shipping options come from plugin settings and apply to every
+            // booking; a carrier pickup only to a ticked carrier's. Residential is
+            // classified by the API from the delivery address, so it is not sent here.
             'options' => $this->build_accessorial_options(),
-            'pickup' => $this->build_pickup_request($from, $order),
+            'pickup' => $this->build_pickup_request($from, $order, $carrier),
             'reference' => $this->order_reference($order),
         ];
         // Whose account the chosen line is on ('SAS' ours, 'BYOC' the merchant's own): the

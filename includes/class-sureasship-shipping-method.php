@@ -528,13 +528,18 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'pickup_section_title' => [
                 'title' => __('Carrier Pickup', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'title',
-                'description' => __('Schedule a carrier pickup for every shipment, from your ship-from address, with Canada Post, FedEx, UPS or Purolator. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per carrier per day from each address (each carrier makes its own stop), never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free. The pickup is booked for the day your Handling Time (under Rate Display Settings) says the order is ready, counted from when it was placed, so an order you book later is still collected that day, or on the next pickup day once it has passed.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Tick the carriers that should collect your orders from your ship-from address. A shipment with a carrier you leave unticked is not picked up: you drop it off. Some carriers charge for a pickup: the fee is billed to your Sure As Ship account once per carrier per day from each address (each carrier makes its own stop), never to your customers, and each order note names it. Canada Post Priority, Purolator, and FedEx or UPS pickups from a business address are free. The pickup is booked for the day your Handling Time (under Rate Display Settings) says the order is ready, counted from when it was placed, so an order you book later is still collected that day, or on the next pickup day once it has passed.', 'sure-as-ship-for-woocommerce'),
             ],
-            'pickup_enabled' => [
-                'title' => __('Enable Pickup', 'sure-as-ship-for-woocommerce'),
-                'type'  => 'checkbox',
-                'label' => __('Schedule a carrier pickup for every shipment', 'sure-as-ship-for-woocommerce'),
-                'default' => 'no',
+            // Which carriers collect (Blaine, 2026-11-28: Purolator to collect, not every
+            // carrier). It was one "Enable Pickup" switch for all four until 2.0.29; the
+            // settings upgrade ticks all four for a store that had it on (pickup_carriers_from).
+            'pickup_carriers' => [
+                'title' => __('Carriers for Pickup', 'sure-as-ship-for-woocommerce'),
+                'type'  => 'carrier_checkboxes',
+                'default' => [],
+                // A settings page left open across the update to 2.0.29 has no boxes to
+                // send: saving it keeps the ticked carriers instead of unticking them all.
+                'keep_unless_shown' => true,
             ],
             'pickup_ready_time' => [
                 'title' => __('Pickup Ready Time', 'sure-as-ship-for-woocommerce'),
@@ -1151,10 +1156,36 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         if (array_key_exists('handling_days', $settings)) {
             return self::clamp_handling_days($settings['handling_days']);
         }
-        if (($settings['pickup_enabled'] ?? 'no') === 'yes') {
+        if (self::pickup_carriers_from($settings) !== []) {
             return self::clamp_handling_days($settings['pickup_delay_days'] ?? 1);
         }
         return 0;
+    }
+
+    /**
+     * The carriers that collect the store's shipments (Carriers for Pickup), store-wide; a
+     * zone has none of its own. A booking on any other carrier asks for no pickup.
+     *
+     * @return string[]
+     */
+    public static function pickup_carriers(): array {
+        $s = get_option('woocommerce_sureasship_settings', []);
+        return self::pickup_carriers_from(is_array($s) ? $s : []);
+    }
+
+    /**
+     * Settings saved before 2.0.29 carry the one "Enable Pickup" switch instead: on was
+     * a pickup with every carrier, so it is all four; off (or never set) is none.
+     *
+     * @param array<string, mixed> $settings
+     * @return string[]
+     */
+    public static function pickup_carriers_from(array $settings): array {
+        if (array_key_exists('pickup_carriers', $settings)) {
+            $codes = is_array($settings['pickup_carriers']) ? array_map('strval', $settings['pickup_carriers']) : [];
+            return array_values(array_intersect(self::CARRIERS, $codes));
+        }
+        return ($settings['pickup_enabled'] ?? 'no') === 'yes' ? self::CARRIERS : [];
     }
 
     /** A zone's maximum: blank (the settings page's), or 0 to 20. */
@@ -1571,19 +1602,25 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     public function generate_carrier_checkboxes_html($key, $data) {
         $field_key = $this->get_field_key($key);
         $saved = array_map('strval', (array) $this->get_option($key, []));
+        $description = (string) ($data['description'] ?? '');
         ob_start();
         ?>
         <tr valign="top">
             <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
             <td class="forminp">
-                <fieldset class="sureasship-carriers" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description">
+                <fieldset class="sureasship-carriers" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend"<?php if ($description !== '') : ?> aria-describedby="<?php echo esc_attr($field_key); ?>_description"<?php endif; ?>>
                     <?php foreach (self::carrier_options() as $code => $name) : $id = $field_key . '_' . $code; ?>
                         <label for="<?php echo esc_attr($id); ?>">
                             <input type="checkbox" id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($field_key); ?>[]" value="<?php echo esc_attr($code); ?>" <?php checked(in_array($code, $saved, true)); ?>>
                             <?php echo esc_html($name); ?>
                         </label><br>
                     <?php endforeach; ?>
-                    <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo wp_kses_post((string) ($data['description'] ?? '')); ?></p>
+                    <?php if ($description !== '') : ?>
+                        <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo wp_kses_post($description); ?></p>
+                    <?php endif; ?>
+                    <?php if (!empty($data['keep_unless_shown'])) : ?>
+                        <input type="hidden" name="<?php echo esc_attr($field_key); ?>_shown" value="1">
+                    <?php endif; ?>
                 </fieldset>
             </td>
         </tr>
@@ -1591,8 +1628,19 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         return ob_get_clean();
     }
 
-    /** The ticked carriers, known codes only. */
+    /**
+     * The ticked carriers, known codes only. A field that keeps its carriers unless shown
+     * (Carriers for Pickup) keeps what is saved when the page sent did not have its boxes,
+     * as a page drawn before the update would not.
+     */
     public function validate_carrier_checkboxes_field($key, $value) {
+        if (!empty($this->get_form_fields()[$key]['keep_unless_shown'])) {
+            $post = $this->get_post_data();
+            if (empty($post[$this->get_field_key($key) . '_shown'])) {
+                $kept = $this->get_option($key, []);
+                $value = is_array($kept) ? $kept : [];
+            }
+        }
         $codes = is_array($value) ? array_map(static fn($v) => sanitize_key((string) $v), $value) : [];
         return array_values(array_intersect(self::CARRIERS, $codes));
     }
@@ -1844,12 +1892,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     }
 
     /**
-     * Turn carrier pickup off when its close time is not after its ready time.
+     * Turn carrier pickup off (no carrier ticked) when its close time is not after its ready time.
      */
     private function switch_off_backwards_pickup_window(): void {
         $key = $this->get_option_key();
         $settings = get_option($key, []);
-        if (!is_array($settings) || ($settings['pickup_enabled'] ?? 'no') !== 'yes') {
+        if (!is_array($settings) || self::pickup_carriers_from($settings) === []) {
             return;
         }
         $ready = (string) ($settings['pickup_ready_time'] ?? '09:00');
@@ -1857,10 +1905,11 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         if (strcmp($close, $ready) > 0) {
             return;
         }
-        $settings['pickup_enabled'] = 'no';
+        $settings['pickup_carriers'] = [];
+        unset($settings['pickup_enabled']);
         update_option($key, $settings, true);
         $this->settings = $settings;
-        WC_Admin_Settings::add_error(__('Sure As Ship: the pickup close time must be later than the ready time. Carrier pickup was switched off so bookings keep working. Set a valid window and switch pickup back on.', 'sure-as-ship-for-woocommerce'));
+        WC_Admin_Settings::add_error(__('Sure As Ship: the pickup close time must be later than the ready time. Carrier pickup was switched off so bookings keep working. Set a valid window, then tick the Carriers for Pickup again.', 'sure-as-ship-for-woocommerce'));
     }
 
     /**

@@ -113,6 +113,8 @@ final class SureAsShip_WooCommerce {
         add_action('woocommerce_order_status_processing', [$this, 'maybe_queue_auto_book'], 10, 1);
         add_action('woocommerce_order_status_completed', [$this, 'maybe_queue_auto_book'], 10, 1);
         add_action(self::AUTO_BOOK_HOOK, [$this, 'run_auto_book'], 10, 1);
+        // An order cancelled after its label was booked: say so (nothing is voided).
+        add_action('woocommerce_order_status_cancelled', [$this, 'order_cancelled'], 10, 2);
 
         // Per-product customs fields (HS code, country of manufacture, and the
         // U.S. customs answers). Fields appear under the Shipping tab of the
@@ -150,6 +152,7 @@ final class SureAsShip_WooCommerce {
         add_action('wp_ajax_sureasship_compare_origin_rates', [$this, 'ajax_compare_origin_rates']);
         add_action('wp_ajax_sureasship_create_return_label', [$this, 'ajax_create_return_label']);
         add_action('wp_ajax_sureasship_create_return_qr', [$this, 'ajax_create_return_qr']);
+        add_action('wp_ajax_sureasship_void_return', [$this, 'ajax_void_return']);
         add_action('wp_ajax_sureasship_download', [$this, 'ajax_download']);
 
         // Send all products to the Sure As Ship product catalog (settings page).
@@ -205,10 +208,16 @@ final class SureAsShip_WooCommerce {
      * shipment is still picked up; one with pickups off gets none. The switch is then
      * dropped, so the boxes are the only answer. This runs after the handling time is
      * carried over, which reads the switch.
+     *
+     * 2.0.30: the one "Orders at Your Own Rates" box became Your Own Shipping Rates, a choice
+     * for each rate (Relaxacare run-through, 2026-11-28). On is "book it automatically" for
+     * every rate, off is "leave it for me to book", so nothing booked changes; the box is
+     * then dropped. "When a product in the cart has no weight" starts a new store on "hide",
+     * but a store that had settings keeps quoting the Default Weight, as its checkout did.
      */
     private function maybe_upgrade_settings(): void {
         $done = (string) get_option(self::SETTINGS_VERSION_OPTION, '0');
-        if (version_compare($done, '2.0.29', '>=')) {
+        if (version_compare($done, '2.0.30', '>=')) {
             return;
         }
         $settings = get_option('woocommerce_sureasship_settings');
@@ -240,12 +249,20 @@ final class SureAsShip_WooCommerce {
                 unset($settings['pickup_enabled']);
                 $changed = true;
             }
+            if (!array_key_exists('own_rate_rules', $settings) || array_key_exists('auto_book_other_rates', $settings)) {
+                $settings['own_rate_rules'] = SureAsShip_Shipping_Method::own_rate_rules_from($settings);
+                unset($settings['auto_book_other_rates']);
+                $changed = true;
+            }
+            if (!array_key_exists('no_weight_rates', $settings)) {
+                $settings['no_weight_rates'] = 'default_weight';
+                $changed = true;
+            }
             if ($changed) {
                 update_option('woocommerce_sureasship_settings', $settings, true);
             }
-            if (version_compare($done, '2.0.27', '<')) {
-                update_option(SureAsShip_Box_Check::DUE_OPTION, 1, false);
-            }
+            // The product check runs again by itself: since 2.0.30 it lists products no carrier takes.
+            update_option(SureAsShip_Box_Check::DUE_OPTION, 1, false);
         }
         update_option(self::SETTINGS_VERSION_OPTION, SUREASSHIP_VERSION, true);
     }
@@ -383,6 +400,8 @@ final class SureAsShip_WooCommerce {
                 'book_shipment' => __('Book Shipment', 'sure-as-ship-for-woocommerce'),
                 'book_with_sas' => __('Book with Sure As Ship', 'sure-as-ship-for-woocommerce'),
                 'void_shipment' => __('Void Shipment', 'sure-as-ship-for-woocommerce'),
+                'voiding_return' => __('Voiding return...', 'sure-as-ship-for-woocommerce'),
+                'void_return' => __('Void Return', 'sure-as-ship-for-woocommerce'),
                 'refresh_tracking' => __('Refresh tracking', 'sure-as-ship-for-woocommerce'),
                 'refreshing_tracking' => __('Refreshing tracking...', 'sure-as-ship-for-woocommerce'),
                 'create_return_label' => __('Create Return Label', 'sure-as-ship-for-woocommerce'),
@@ -501,6 +520,7 @@ final class SureAsShip_WooCommerce {
         }
 
         $this->auto_book_failure_notice();
+        $this->cancelled_label_notice();
 
         $settings_url = admin_url('admin.php?page=wc-settings&tab=shipping&section=sureasship');
 
@@ -526,6 +546,9 @@ final class SureAsShip_WooCommerce {
             }
             return;
         }
+
+        $this->phone_at_checkout_notice();
+        $this->outside_canada_notice();
 
         $mismatch = get_option(SureAsShip_Shipping_Method::CURRENCY_MISMATCH_OPTION);
         if (is_array($mismatch) && !empty($mismatch['store']) && !empty($mismatch['account'])) {
@@ -602,12 +625,124 @@ final class SureAsShip_WooCommerce {
      * An entry disappears when the order is booked; one whose order is gone, or that
      * is older than 14 days, is pruned here.
      */
+    /**
+     * WooCommerce's checkout phone field: 'required', 'optional' or 'hidden', by WooCommerce's
+     * own rule (the block and classic checkouts share it; optional unless changed for the block).
+     */
+    public static function checkout_phone_field(): string {
+        $utils = '\\Automattic\\WooCommerce\\Blocks\\Utils\\CartCheckoutUtils';
+        if (class_exists($utils)) {
+            return (string) $utils::get_phone_field_visibility();
+        }
+        return (string) get_option('woocommerce_checkout_phone_field', 'required');
+    }
+
+    /**
+     * On the Sure As Ship settings page, for a store whose Sure As Ship rates reach another
+     * country while its checkout does not require a phone number: carriers need one across a
+     * border, and an order without it can't be booked (the Shopify app's dashboard tip, hub
+     * 2026-11-28, order #1063). WooCommerce says which, so the tip shows only when it applies.
+     */
+    private function phone_at_checkout_notice(): void {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen check
+        $section = isset($_GET['section']) ? sanitize_key(wp_unslash($_GET['section'])) : '';
+        if ($section !== 'sureasship' || self::checkout_phone_field() === 'required') {
+            return;
+        }
+        $origin = strtoupper((string) (SureAsShip_Shipping_Method::get_default_origin()['country'] ?? '')) ?: 'CA';
+        if (!SureAsShip_Shipping_Method::quotes_outside($origin)) {
+            return;
+        }
+        printf(
+            '<div class="notice notice-info" id="sureasship-phone-at-checkout"><p><strong>%s</strong></p><p>%s</p></div>',
+            esc_html__('Ask for the customer’s phone number at checkout', 'sure-as-ship-for-woocommerce'),
+            esc_html__('Carriers need the customer’s phone number to ship a parcel to another country, and your checkout doesn’t require it. An order without one can’t be booked until you add it. To require it, edit your Checkout page, select the Checkout block, and under Address Fields set Phone to Required. With the classic checkout, it is under Appearance, Customize, WooCommerce, Checkout: set Phone field to Required.', 'sure-as-ship-for-woocommerce')
+        );
+    }
+
+    /**
+     * Whether this store's Sure As Ship rates are offered to shoppers outside Canada, from a
+     * ship-from in Canada (the account's switch is about parcels leaving Canada).
+     */
+    private static function sells_outside_canada(): bool {
+        $origin = strtoupper((string) (SureAsShip_Shipping_Method::get_default_origin()['country'] ?? '')) ?: 'CA';
+        return $origin === 'CA' && SureAsShip_Shipping_Method::quotes_outside('CA');
+    }
+
+    /**
+     * On the Sure As Ship settings page, for a store whose Sure As Ship rates reach another
+     * country while its account can't ship outside Canada: shoppers there see no rates, and
+     * nothing else says why (the Shopify app's dashboard says it, hub 2026-11-28, item 4).
+     */
+    private function outside_canada_notice(): void {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen check
+        $section = isset($_GET['section']) ? sanitize_key(wp_unslash($_GET['section'])) : '';
+        if ($section !== 'sureasship' || !$this->api instanceof SureAsShip_API || !self::sells_outside_canada()) {
+            return;
+        }
+        $message = $this->api->outside_canada_message();
+        if ($message === '') {
+            return;
+        }
+        printf(
+            '<div class="notice notice-warning" id="sureasship-outside-canada"><p><strong>%s</strong></p><p>%s %s</p></div>',
+            esc_html__('Your account can’t ship outside Canada yet', 'sure-as-ship-for-woocommerce'),
+            esc_html($message),
+            esc_html__('Until then, shoppers outside Canada see no Sure As Ship rates at checkout, and their orders can’t be booked.', 'sure-as-ship-for-woocommerce')
+        );
+    }
+
+    /**
+     * Orders cancelled while their label is still booked (SureAsShip_Order_Handler::note_cancelled),
+     * until the label is voided, the order is no longer cancelled, or 14 days have passed.
+     */
+    private function cancelled_label_notice(): void {
+        $cancelled = get_option(SureAsShip_Order_Handler::CANCELLED_LABELS_OPTION, []);
+        if (!is_array($cancelled) || empty($cancelled)) {
+            return;
+        }
+        $handler = new SureAsShip_Order_Handler($this->api);
+        $items = [];
+        $kept = [];
+        foreach ($cancelled as $order_id => $time) {
+            $order = wc_get_order((int) $order_id);
+            if (!$order instanceof WC_Order || !$order->has_status('cancelled') || (int) $time < time() - 14 * DAY_IN_SECONDS) {
+                continue;
+            }
+            $shipments = $handler->get_shipments($order);
+            if ($shipments === []) {
+                continue;
+            }
+            $kept[$order_id] = $time;
+            $tracking = implode(', ', array_filter(array_map(static fn($s) => (string) ($s['tracking_number'] ?? ''), $shipments)));
+            $items[] = sprintf(
+                '<li><a href="%s">%s</a>%s</li>',
+                esc_url($order->get_edit_order_url()),
+                /* translators: %s: order number */
+                esc_html(sprintf(__('Order #%s', 'sure-as-ship-for-woocommerce'), $order->get_order_number())),
+                $tracking !== '' ? esc_html(' (' . $tracking . ')') : ''
+            );
+        }
+        if (count($kept) !== count($cancelled)) {
+            update_option(SureAsShip_Order_Handler::CANCELLED_LABELS_OPTION, $kept, false);
+        }
+        if (empty($items)) {
+            return;
+        }
+        printf(
+            '<div class="notice notice-warning"><p>%s</p><ul>%s</ul></div>',
+            esc_html__('These orders were cancelled after Sure As Ship booked their labels. The labels are still active: nothing has been voided. If a parcel hasn’t been handed to the carrier, open its order and choose Void to cancel the label.', 'sure-as-ship-for-woocommerce'),
+            wp_kses_post(implode('', $items))
+        );
+    }
+
     private function auto_book_failure_notice(): void {
         $failures = get_option(SureAsShip_Order_Handler::AUTO_BOOK_FAILURES_OPTION, []);
         if (!is_array($failures) || empty($failures)) {
             return;
         }
 
+        $handler = new SureAsShip_Order_Handler($this->api);
         $items = [];
         $kept = [];
         foreach ($failures as $order_id => $failure) {
@@ -616,6 +751,10 @@ final class SureAsShip_WooCommerce {
                 continue;
             }
             $kept[$order_id] = $failure;
+            // Cancelled since, or at a rate no longer shipped with a carrier: nothing to fix or book.
+            if ($handler->booking_refusal($order) !== '') {
+                continue;
+            }
             $items[] = sprintf(
                 '<li><a href="%s">%s</a>: %s</li>',
                 esc_url($order->get_edit_order_url()),
@@ -704,6 +843,20 @@ final class SureAsShip_WooCommerce {
         }
         $handler = new SureAsShip_Order_Handler($this->api);
         $handler->run_auto_book($order);
+    }
+
+    /**
+     * An order cancelled after its label was booked: an order note and a notice
+     * (SureAsShip_Order_Handler::note_cancelled). Nothing is voided.
+     *
+     * @param int $order_id
+     * @param WC_Order|null $order
+     */
+    public function order_cancelled($order_id, $order = null) {
+        $order = $order instanceof WC_Order ? $order : wc_get_order((int) $order_id);
+        if ($order instanceof WC_Order) {
+            (new SureAsShip_Order_Handler($this->api))->note_cancelled($order);
+        }
     }
 
     /**
@@ -1440,6 +1593,9 @@ final class SureAsShip_WooCommerce {
                     <?php if (is_array($pickup_window) && !empty($pickup_window['date'])): ?>
                         <p><strong><?php esc_html_e('Carrier pickup:', 'sure-as-ship-for-woocommerce'); ?></strong> <?php echo esc_html(SureAsShip_Order_Handler::describe_pickup_window($pickup_window)); ?></p>
                     <?php endif; ?>
+                    <?php if ($order->has_status('cancelled')): ?>
+                        <p class="sureasship-booking-warning sureasship-cancelled-warning"><?php esc_html_e('Order cancelled. Void the label if the parcel hasn’t shipped.', 'sure-as-ship-for-woocommerce'); ?></p>
+                    <?php endif; ?>
                     <?php $booking_warnings = $order->get_meta(SureAsShip_Order_Handler::BOOKING_WARNINGS_META); ?>
                     <?php foreach (is_array($booking_warnings) ? $booking_warnings : [] as $booking_warning): ?>
                         <p class="sureasship-booking-warning"><?php echo esc_html((string) $booking_warning); ?></p>
@@ -1572,70 +1728,20 @@ final class SureAsShip_WooCommerce {
                         </button>
                     </div>
 
-                    <?php
-                    $returns = $order->get_meta('_sureasship_returns');
-                    $returns = is_array($returns) ? $returns : [];
-                    $first_shipment_id = (string) ($shipments[0]['shipment_id'] ?? '');
-                    ?>
-                    <div class="sureasship-returns-section">
-                        <strong class="sureasship-returns-title"><?php esc_html_e('Returns', 'sure-as-ship-for-woocommerce'); ?></strong>
-
-                        <?php if (!empty($returns)): ?>
-                            <div class="sureasship-returns-list">
-                                <?php foreach ($returns as $return): ?>
-                                    <?php $return_id = (string) ($return['return_id'] ?? ''); ?>
-                                    <div class="sureasship-return-item">
-                                        <div>
-                                            <strong><?php echo esc_html((string) ($return['rma_number'] ?? '')); ?></strong>
-                                            <span class="sureasship-return-type"><?php echo esc_html(($return['type'] ?? 'label') === 'qr' ? __('QR code', 'sure-as-ship-for-woocommerce') : __('Label', 'sure-as-ship-for-woocommerce')); ?></span>
-                                        </div>
-                                        <?php if (!empty($return['tracking_number'])): ?>
-                                            <div class="sureasship-return-tracking">
-                                                <?php esc_html_e('Tracking:', 'sure-as-ship-for-woocommerce'); ?>
-                                                <?php echo esc_html((string) $return['tracking_number']); ?>
-                                            </div>
-                                        <?php endif; ?>
-                                        <?php if ($return_id !== ''): ?>
-                                            <div class="sureasship-return-actions">
-                                                <?php if (!empty($return['label_url'])): ?>
-                                                    <a href="<?php echo esc_url(self::download_url($order_id, 'return_label', $return_id)); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
-                                                        <?php esc_html_e('Label', 'sure-as-ship-for-woocommerce'); ?>
-                                                    </a>
-                                                <?php endif; ?>
-                                                <?php if (!empty($return['qr_url'])): ?>
-                                                    <a href="<?php echo esc_url(self::download_url($order_id, 'return_qr', $return_id)); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
-                                                        <?php esc_html_e('QR code', 'sure-as-ship-for-woocommerce'); ?>
-                                                    </a>
-                                                <?php endif; ?>
-                                                <?php if (!empty($return['public_url'])): ?>
-                                                    <a href="<?php echo esc_url((string) $return['public_url']); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
-                                                        <?php esc_html_e('Customer link', 'sure-as-ship-for-woocommerce'); ?>
-                                                    </a>
-                                                <?php endif; ?>
-                                            </div>
-                                        <?php endif; ?>
-                                    </div>
-                                <?php endforeach; ?>
-                            </div>
-                        <?php endif; ?>
-
-                        <?php if ($first_shipment_id !== ''): ?>
-                            <button type="button" class="button sureasship-create-return-label" data-order-id="<?php echo esc_attr((string) $order_id); ?>" data-shipment-id="<?php echo esc_attr($first_shipment_id); ?>">
-                                <?php esc_html_e('Create Return Label', 'sure-as-ship-for-woocommerce'); ?>
-                            </button>
-                            <?php // Canada Post only, and not on a test key: the API refuses sandbox QR returns. ?>
-                            <?php if (($order->get_meta('_sureasship_carrier_code') ?: 'canadapost') === 'canadapost' && !$this->api->is_test_key()): ?>
-                                <button type="button" class="button sureasship-create-return-qr" data-order-id="<?php echo esc_attr((string) $order_id); ?>" data-shipment-id="<?php echo esc_attr($first_shipment_id); ?>">
-                                    <?php esc_html_e('Create Return QR', 'sure-as-ship-for-woocommerce'); ?>
-                                </button>
-                            <?php endif; ?>
-                        <?php endif; ?>
-                    </div>
+                    <?php $this->render_returns($order, $handler, (string) ($shipments[0]['shipment_id'] ?? '')); ?>
                 </div>
             <?php elseif (!$needs_shipping): ?>
                 <p class="sureasship-not-used">
                     <?php esc_html_e('This order contains no shippable items.', 'sure-as-ship-for-woocommerce'); ?>
                 </p>
+            <?php elseif (($refusal = $handler->booking_refusal($order)) !== ''): ?>
+                <!-- Cancelled, local pickup, or at a rate the merchant never ships with a carrier -->
+                <div class="sureasship-book-section">
+                    <p><strong><?php esc_html_e('Status:', 'sure-as-ship-for-woocommerce'); ?></strong>
+                        <span class="sureasship-status pending"><?php esc_html_e('Not Booked', 'sure-as-ship-for-woocommerce'); ?></span>
+                    </p>
+                    <p class="sureasship-not-bookable"><?php echo esc_html($refusal); ?></p>
+                </div>
             <?php elseif (!$this->api || !$this->api->is_configured()): ?>
                 <p class="sureasship-not-used">
                     <?php esc_html_e('Add your Sure As Ship API key in the shipping settings to book this order.', 'sure-as-ship-for-woocommerce'); ?>
@@ -1684,6 +1790,12 @@ final class SureAsShip_WooCommerce {
                     </button>
                 </div>
             <?php endif; ?>
+            <?php
+            // A voided shipment's return outlives it: its label, its customer link and Void Return stay here.
+            if (!$is_booked) {
+                $this->render_returns($order, $handler, '');
+            }
+            ?>
         </div>
 
         <!-- Quote dialog (hidden by default) -->
@@ -1709,6 +1821,12 @@ final class SureAsShip_WooCommerce {
                             </div>
                             <div id="sureasship-packing-warnings" class="sureasship-packing-warnings notice notice-warning inline sureasship-hidden"></div>
                         </div>
+                        <fieldset class="sureasship-for-shipment sureasship-hidden">
+                            <legend><?php esc_html_e('For this shipment', 'sure-as-ship-for-woocommerce'); ?></legend>
+                            <label class="sureasship-insure-label"><input type="checkbox" class="sureasship-insure"> <span class="sureasship-insure-text"></span></label><br>
+                            <label><input type="checkbox" class="sureasship-signature"> <?php esc_html_e('Signature required', 'sure-as-ship-for-woocommerce'); ?></label>
+                            <div id="sureasship-insurance-refusals" class="sureasship-insurance-refusals notice notice-warning inline sureasship-hidden"></div>
+                        </fieldset>
                         <fieldset class="sureasship-rates-list">
                             <legend><?php esc_html_e('Select Shipping Service (prices are what you pay, including tax)', 'sure-as-ship-for-woocommerce'); ?></legend>
                             <div class="sureasship-rates"></div>
@@ -1887,6 +2005,12 @@ final class SureAsShip_WooCommerce {
         return isset($_POST[$key]) ? sanitize_text_field(wp_unslash($_POST[$key])) : $default;
     }
 
+    /** A Book dialog box as posted: '1' ticked, '0' unticked, absent (null) the store's setting. */
+    private function post_flag(string $key): ?bool {
+        $value = $this->post_text($key, '');
+        return $value === '' ? null : $value === '1';
+    }
+
     /**
      * AJAX: Book shipment
      */
@@ -2032,6 +2156,12 @@ final class SureAsShip_WooCommerce {
             $response['warnings'][] = ['message' => $blocked_message, 'url' => '', 'link_text' => ''];
         }
 
+        // Shoppers outside Canada would see no rates, and their orders could not be booked.
+        $outside_canada = $api->remember_outside_canada($profile_data);
+        if ($outside_canada !== '' && self::sells_outside_canada()) {
+            $response['warnings'][] = ['message' => $outside_canada, 'url' => '', 'link_text' => ''];
+        }
+
         // Say at connect time what checkout would otherwise only show as "no shipping
         // options": rates in one currency are never shown in a store selling in another.
         $account_currency = strtoupper((string) ($profile_data['billing_currency'] ?? ''));
@@ -2062,7 +2192,8 @@ final class SureAsShip_WooCommerce {
             wp_send_json_error(['message' => __('Shipment already booked for this order.', 'sure-as-ship-for-woocommerce')]);
         }
 
-        $result = $handler->get_quote_for_order($order, $this->post_text('origin_id'));
+        // "For this shipment": insurance and signature as the dialog's boxes say, once changed.
+        $result = $handler->get_quote_for_order($order, $this->post_text('origin_id'), $this->post_flag('insure'), $this->post_flag('signature'));
 
         if (is_wp_error($result)) {
             wp_send_json_error(['message' => $result->get_error_message()]);
@@ -2090,7 +2221,7 @@ final class SureAsShip_WooCommerce {
         $expected = $this->post_text('expected_price_cents');
         $expected_price_cents = ctype_digit($expected) ? (int) $expected : null;
         // Whose account the chosen line is on ('SAS' or 'BYOC'); anything else is sent as none.
-        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents, $this->post_text('rate_source'));
+        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents, $this->post_text('rate_source'), $this->post_flag('insure'), $this->post_flag('signature'));
 
         if (is_wp_error($result)) {
             $this->note_manual_booking_failure($order, $result);
@@ -2162,6 +2293,109 @@ final class SureAsShip_WooCommerce {
         }
 
         wp_send_json_success($response);
+    }
+
+    /**
+     * The order's returns, each with its documents and, until it is voided, Void Return; and
+     * the buttons that make one for a booked shipment. Nothing when there is neither.
+     *
+     * @param string $shipment_id The booked shipment to make a return for, or ''
+     */
+    private function render_returns(WC_Order $order, SureAsShip_Order_Handler $handler, string $shipment_id): void {
+        $order_id = (int) $order->get_id();
+        $returns = $handler->get_returns($order);
+        if ($returns === [] && $shipment_id === '') {
+            return;
+        }
+        ?>
+        <div class="sureasship-returns-section">
+            <strong class="sureasship-returns-title"><?php esc_html_e('Returns', 'sure-as-ship-for-woocommerce'); ?></strong>
+
+            <?php if ($returns !== []): ?>
+                <div class="sureasship-returns-list">
+                    <?php foreach ($returns as $return): ?>
+                        <?php
+                        $return_id = (string) ($return['return_id'] ?? '');
+                        $rma = (string) ($return['rma_number'] ?? '');
+                        $is_qr = ($return['type'] ?? 'label') === 'qr';
+                        $is_voided = ($return['status'] ?? '') === 'voided';
+                        ?>
+                        <div class="sureasship-return-item">
+                            <div>
+                                <strong><?php echo esc_html($rma); ?></strong>
+                                <span class="sureasship-return-type"><?php echo esc_html($is_qr ? __('QR code', 'sure-as-ship-for-woocommerce') : __('Label', 'sure-as-ship-for-woocommerce')); ?></span>
+                                <?php if ($is_voided): ?>
+                                    <span class="sureasship-return-voided"><?php esc_html_e('Voided', 'sure-as-ship-for-woocommerce'); ?></span>
+                                <?php endif; ?>
+                            </div>
+                            <?php if (!empty($return['tracking_number'])): ?>
+                                <div class="sureasship-return-tracking">
+                                    <?php esc_html_e('Tracking:', 'sure-as-ship-for-woocommerce'); ?>
+                                    <?php echo esc_html((string) $return['tracking_number']); ?>
+                                </div>
+                            <?php endif; ?>
+                            <?php if ($return_id !== '' && !$is_voided): ?>
+                                <div class="sureasship-return-actions">
+                                    <?php if (!empty($return['label_url'])): ?>
+                                        <a href="<?php echo esc_url(self::download_url($order_id, 'return_label', $return_id)); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
+                                            <?php esc_html_e('Label', 'sure-as-ship-for-woocommerce'); ?>
+                                        </a>
+                                    <?php endif; ?>
+                                    <?php if (!empty($return['qr_url'])): ?>
+                                        <a href="<?php echo esc_url(self::download_url($order_id, 'return_qr', $return_id)); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
+                                            <?php esc_html_e('QR code', 'sure-as-ship-for-woocommerce'); ?>
+                                        </a>
+                                    <?php endif; ?>
+                                    <?php if (!empty($return['public_url'])): ?>
+                                        <a href="<?php echo esc_url((string) $return['public_url']); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
+                                            <?php esc_html_e('Customer link', 'sure-as-ship-for-woocommerce'); ?>
+                                        </a>
+                                    <?php endif; ?>
+                                    <?php
+                                    $question = $is_qr
+                                        /* translators: %s: the return's RMA number */
+                                        ? __('Void return %s? Its QR code stops working, so your customer can no longer use it.', 'sure-as-ship-for-woocommerce')
+                                        /* translators: %s: the return's RMA number */
+                                        : __('Void return %s? Its label stops working, so your customer can no longer use it.', 'sure-as-ship-for-woocommerce');
+                                    ?>
+                                    <button type="button" class="button button-small sureasship-void-return" data-order-id="<?php echo esc_attr((string) $order_id); ?>" data-return-id="<?php echo esc_attr($return_id); ?>" data-confirm="<?php echo esc_attr(sprintf($question, $rma !== '' ? $rma : $return_id)); ?>" aria-label="<?php /* translators: %s: the return's RMA number */ echo esc_attr(sprintf(__('Void Return %s', 'sure-as-ship-for-woocommerce'), $rma)); ?>">
+                                        <?php esc_html_e('Void Return', 'sure-as-ship-for-woocommerce'); ?>
+                                    </button>
+                                </div>
+                            <?php endif; ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($shipment_id !== ''): ?>
+                <button type="button" class="button sureasship-create-return-label" data-order-id="<?php echo esc_attr((string) $order_id); ?>" data-shipment-id="<?php echo esc_attr($shipment_id); ?>">
+                    <?php esc_html_e('Create Return Label', 'sure-as-ship-for-woocommerce'); ?>
+                </button>
+                <?php // Canada Post only, and not on a test key: the API refuses sandbox QR returns. ?>
+                <?php if (($order->get_meta('_sureasship_carrier_code') ?: 'canadapost') === 'canadapost' && !$this->api->is_test_key()): ?>
+                    <button type="button" class="button sureasship-create-return-qr" data-order-id="<?php echo esc_attr((string) $order_id); ?>" data-shipment-id="<?php echo esc_attr($shipment_id); ?>">
+                        <?php esc_html_e('Create Return QR', 'sure-as-ship-for-woocommerce'); ?>
+                    </button>
+                <?php endif; ?>
+            <?php endif; ?>
+        </div>
+        <?php
+    }
+
+    /**
+     * AJAX: Void a return
+     */
+    public function ajax_void_return() {
+        $order = $this->ajax_order_or_die();
+
+        $handler = new SureAsShip_Order_Handler($this->api);
+        $result = $handler->void_return($order, $this->post_text('return_id'));
+
+        if (is_wp_error($result)) {
+            wp_send_json_error(['message' => $result->get_error_message()]);
+        }
+        wp_send_json_success($result);
     }
 
     /**

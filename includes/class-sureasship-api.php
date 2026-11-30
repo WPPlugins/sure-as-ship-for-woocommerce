@@ -606,6 +606,51 @@ class SureAsShip_API {
     }
 
     /**
+     * Sure As Ship's sentence for an account that can't ship outside Canada, or '' when it can
+     * or the API doesn't say (GET /profile: ships_outside_canada false, outside_canada_message).
+     *
+     * @param array<string, mixed> $profile The answer's "profile" object
+     */
+    public static function outside_canada_message_from(array $profile): string {
+        if (($profile['ships_outside_canada'] ?? null) !== false) {
+            return '';
+        }
+        return is_string($profile['outside_canada_message'] ?? null) ? trim($profile['outside_canada_message']) : '';
+    }
+
+    /**
+     * Keep what a /profile answer says about shipping outside Canada for an hour, and return it.
+     *
+     * @param array<string, mixed> $profile The answer's "profile" object
+     */
+    public function remember_outside_canada(array $profile): string {
+        $message = self::outside_canada_message_from($profile);
+        set_transient('sureasship_outside_canada_' . $this->key_fingerprint(), ['message' => $message], HOUR_IN_SECONDS);
+        return $message;
+    }
+
+    /**
+     * Whether this account can't ship outside Canada, in Sure As Ship's words ('' when it can):
+     * asked at most once an hour, for the settings page. An API that doesn't answer says
+     * nothing, and is not asked again for five minutes.
+     */
+    public function outside_canada_message(): string {
+        if (!$this->is_configured()) {
+            return '';
+        }
+        $kept = get_transient('sureasship_outside_canada_' . $this->key_fingerprint());
+        if (is_array($kept) && is_string($kept['message'] ?? null)) {
+            return $kept['message'];
+        }
+        $response = $this->request('GET', '/profile', [], 5);
+        if (is_wp_error($response)) {
+            set_transient('sureasship_outside_canada_' . $this->key_fingerprint(), ['message' => ''], 5 * MINUTE_IN_SECONDS);
+            return '';
+        }
+        return $this->remember_outside_canada(is_array($response['profile'] ?? null) ? $response['profile'] : []);
+    }
+
+    /**
      * Every service the account can be quoted, from GET /services (hub
      * CarrierServiceCatalog), for the lists of services a merchant can hide. Kept for 12
      * hours once it loads; a failure is not kept, so the next page load asks again.
@@ -734,7 +779,9 @@ class SureAsShip_API {
 
         // Send raw cart items + packing config; the server (CartPacker) packs them —
         // the SAME code Shopify uses — so Woo and Shopify can't pack/quote differently.
-        $items = $this->build_items($package['contents']);
+        // Insured as the store chose: each unit's value, and the coverage priced in.
+        $insurance = $this->insurance_request((array) $package['contents'], self::shopper_to_base_factor());
+        $items = $insurance['items'];
 
         if (empty($items)) {
             return new WP_Error('no_items', __('No shippable items in cart.', 'sure-as-ship-for-woocommerce'));
@@ -759,11 +806,11 @@ class SureAsShip_API {
             'items' => $items,
             'packing' => $this->build_packing_config(),
             // Global accessorial options from plugin settings, priced into the quote.
-            'options' => $this->build_rate_options(),
+            'options' => $this->build_rate_options() + $insurance['options'],
             // Every line, each told apart by rate_source: a store with its own Canada Post
             // account also gets ours, as the website shows both (hub R4-G065-6).
             'rate_sources' => true,
-        ];
+        ] + $insurance['fields'];
         // The store's handling time: the hub dates each delivery from the day the parcel
         // ships, that many business days on. Sent only when set, so 0 asks what it always did.
         $handling = SureAsShip_Shipping_Method::handling_days();
@@ -888,7 +935,7 @@ class SureAsShip_API {
      * @param array $contents Each ['data' => WC_Product, 'quantity' => int].
      * @return array<int,array<string,mixed>> packing_unit() entries, one per unit
      */
-    public function build_items(array $contents): array {
+    public function build_items(array $contents, ?float $value_to_base = null): array {
         $items = [];
         foreach ($contents as $item) {
             $product = $item['data'] ?? null;
@@ -897,11 +944,82 @@ class SureAsShip_API {
             }
             $quantity = max(1, (int) ($item['quantity'] ?? 1));
             $unit = $this->packing_unit($product);
+            // Insured (insurance_request): each unit says what it is worth, and Sure As Ship
+            // insures each parcel for what is packed in it.
+            if ($value_to_base !== null) {
+                $unit['declared_value_cents'] = self::unit_value_cents($item, $value_to_base);
+            }
             for ($i = 0; $i < $quantity; $i++) {
                 $items[] = $unit;
             }
         }
         return $items;
+    }
+
+    /**
+     * What one unit of a cart line (line_subtotal) or order line (its item's subtotal) is
+     * worth, in the base currency as cents: its price before tax and discounts, as its customs
+     * line states it, restated at $to_base. A line sold for $0 counts at the product's regular
+     * price (the Shopify app counts it at its price in Shopify, hub 2026-11-29).
+     */
+    public static function unit_value_cents(array $line, float $to_base): int {
+        $item = $line['item'] ?? null;
+        if ($item instanceof WC_Order_Item_Product) {
+            $unit = (float) $item->get_subtotal() / max(1, (int) $item->get_quantity());
+        } else {
+            $unit = isset($line['line_subtotal']) ? (float) $line['line_subtotal'] / max(1, (int) ($line['quantity'] ?? 1)) : 0.0;
+        }
+        $value = self::to_base_amount($unit, $to_base);
+        if ($value <= 0 && ($line['data'] ?? null) instanceof WC_Product) {
+            $value = (float) $line['data']->get_regular_price();
+        }
+        return max(0, (int) round($value * 100));
+    }
+
+    /** The currencies Sure As Ship states an insured value in (declared_value_currency). */
+    public const INSURED_CURRENCIES = ['CAD', 'USD'];
+
+    /**
+     * Whether these lines are insured, and for what: null when not (the store's choice, the
+     * Book dialog's box unticked, nothing of value, or a value that can't be stated in CAD or
+     * USD), else their total value in the base currency as cents. $insure is the Book dialog's
+     * box; null asks the store's setting (SureAsShip_Shipping_Method::insurance_choice).
+     *
+     * @return array{total_cents: int, currency: string}|null
+     */
+    public static function insured_value(array $lines, ?float $to_base, ?bool $insure = null): ?array {
+        $currency = self::base_currency();
+        if ($to_base === null || !in_array($currency, self::INSURED_CURRENCIES, true)) {
+            return null;
+        }
+        $total = 0;
+        foreach ($lines as $line) {
+            $product = $line['data'] ?? null;
+            if ($product instanceof WC_Product && $product->needs_shipping()) {
+                $total += self::unit_value_cents($line, $to_base) * max(1, (int) ($line['quantity'] ?? 1));
+            }
+        }
+        $choice = SureAsShip_Shipping_Method::insurance_choice();
+        $wanted = $insure ?? ($choice['mode'] === 'every' || ($choice['mode'] === 'over' && $total > $choice['over_cents']));
+        return $wanted && $total > 0 ? ['total_cents' => $total, 'currency' => $currency] : null;
+    }
+
+    /**
+     * The insurance part of a /rates or create request for these lines (insured_value): the
+     * items with each unit's value, options.insure and the value's currency, or the items as
+     * before when nothing is insured. One rule for checkout, the Book dialog and booking, so
+     * the quote is the charge.
+     *
+     * @return array{items: array, options: array<string, bool>, fields: array<string, string>, insured: array{total_cents: int, currency: string}|null}
+     */
+    public function insurance_request(array $lines, ?float $to_base, ?bool $insure = null): array {
+        $insured = self::insured_value($lines, $to_base, $insure);
+        return [
+            'items' => $this->build_items($lines, $insured !== null ? $to_base : null),
+            'options' => $insured !== null ? ['insure' => true] : [],
+            'fields' => $insured !== null ? ['declared_value_currency' => $insured['currency']] : [],
+            'insured' => $insured,
+        ];
     }
 
     /**

@@ -23,6 +23,10 @@
  * order with one, so the merchant hears of them before an order does. That needs no request:
  * SureAsShip_API::missing_facts() reads the product.
  *
+ * And, in every packing method, the products no carrier takes as a parcel (over 150 lb or
+ * 108 in; the Shopify app's Products page names those over 150 lb): the over_limit sentence of
+ * POST /packing/check, when Sure As Ship sends it (hub, 2026-11-30).
+ *
  * @package SureAsShip_WooCommerce
  */
 
@@ -210,6 +214,7 @@ class SureAsShip_Box_Check {
             'boxes'      => false, // whether the last full check asked about the ticked boxes
             'problems'   => [], // ref => ['product_id', 'reason']
             'guessed'    => [], // ref => ['product_id', 'weight', 'size']: no weight or no size
+            'over_limit' => [], // ref => ['product_id', 'why']: no carrier takes it as a parcel
             'error'      => null,
         ];
     }
@@ -232,7 +237,7 @@ class SureAsShip_Box_Check {
         foreach ($ids as $id) {
             $product = wc_get_product($id);
             if (!SureAsShip_Catalog_Export::exportable($product)) {
-                unset($state['problems']['woo-' . $id], $state['problems']['woo-v' . $id], $state['guessed']['woo-' . $id], $state['guessed']['woo-v' . $id]);
+                unset($state['problems']['woo-' . $id], $state['problems']['woo-v' . $id], $state['guessed']['woo-' . $id], $state['guessed']['woo-v' . $id], $state['over_limit']['woo-' . $id], $state['over_limit']['woo-v' . $id]);
                 continue;
             }
             $ref = SureAsShip_API::packing_ref($product);
@@ -245,13 +250,15 @@ class SureAsShip_Box_Check {
             $units[] = $api->packing_unit($product);
         }
         $state['last_units'] = 0;
-        if ($units === [] || !self::checks_boxes()) {
+        $boxes = self::checks_boxes();
+        $response = $units !== [] ? $api->check_packing($units) : [];
+        if ($units === [] || (!$boxes && is_wp_error($response))) {
+            // With no box to check, what is over a carrier's limit is all that was asked: kept
+            // as the last check found it.
             $state['last_units'] = count($units);
             $state['error'] = null;
             return $state;
         }
-
-        $response = $api->check_packing($units);
         if (is_wp_error($response)) {
             $data = $response->get_error_data();
             $state['error'] = is_array($data) && trim((string) ($data['message'] ?? '')) !== '' ? trim((string) $data['message']) : $response->get_error_message();
@@ -267,8 +274,15 @@ class SureAsShip_Box_Check {
         foreach ($units as $unit) {
             $ref = $unit['ref'];
             $result = $answers[$ref] ?? null;
-            if (!is_array($result) || !array_key_exists('fits', $result)) {
-                continue; // Not answered: keep what the last check said.
+            $why = is_array($result) && is_string($result['over_limit'] ?? null) ? trim($result['over_limit']) : '';
+            if ($why !== '') {
+                $over = SureAsShip_API::product_for_ref($ref);
+                $state['over_limit'][$ref] = ['product_id' => $over ? $over->get_id() : 0, 'why' => $why];
+            } elseif (is_array($result)) {
+                unset($state['over_limit'][$ref]);
+            }
+            if (!$boxes || !is_array($result) || !array_key_exists('fits', $result)) {
+                continue; // Not asked, or not answered: keep what the last check said.
             }
             if ($result['fits'] === true) {
                 unset($state['problems'][$ref]);
@@ -398,7 +412,8 @@ class SureAsShip_Box_Check {
         $listed = [];
         foreach ((array) $state['problems'] as $ref => $problem) {
             $product = SureAsShip_API::product_for_ref((string) $ref);
-            if ($product && SureAsShip_Catalog_Export::exportable($product) && SureAsShip_API::own_boxes($product) === []) {
+            // One no carrier takes is listed as that, not also as fitting no box.
+            if ($product && SureAsShip_Catalog_Export::exportable($product) && SureAsShip_API::own_boxes($product) === [] && !isset($state['over_limit'][$ref])) {
                 $listed[(string) $ref] = ['product' => $product, 'reason' => (string) ($problem['reason'] ?? '')];
             }
         }
@@ -426,10 +441,44 @@ class SureAsShip_Box_Check {
         return $listed;
     }
 
+    /**
+     * The listed products no carrier takes as a parcel that still exist and ship, in Sure As
+     * Ship's words (a product corrected since is checked again as it is saved).
+     *
+     * @return array<string, array{product: WC_Product, why: string}>
+     */
+    private static function listed_over_limit(array $state): array {
+        $listed = [];
+        foreach ((array) ($state['over_limit'] ?? []) as $ref => $found) {
+            $product = SureAsShip_API::product_for_ref((string) $ref);
+            if ($product && SureAsShip_Catalog_Export::exportable($product)) {
+                $listed[(string) $ref] = ['product' => $product, 'why' => (string) ($found['why'] ?? '')];
+            }
+        }
+        return $listed;
+    }
+
     /** One sentence for the status line when a check finishes. */
     public static function summary_text(array $state): string {
+        $over = count(self::listed_over_limit($state));
+        $text = self::boxes_and_facts_text($state, $over > 0);
+        if ($over > 0) {
+            $text .= ' ' . sprintf(
+                /* translators: %d: of the products checked, those no carrier takes */
+                _n('%d is over what any carrier takes.', '%d are over what any carrier takes.', $over, 'sure-as-ship-for-woocommerce'),
+                $over
+            );
+        }
+        return $text;
+    }
+
+    /** The summary's boxes, weights and sizes. With more to say ($more), a clean check is only its count. */
+    private static function boxes_and_facts_text(array $state, bool $more): string {
         $guessed = count(self::listed_guessed($state));
         if (empty($state['boxes'])) {
+            if ($guessed === 0 && $more) {
+                return self::checked_text((int) $state['checked']);
+            }
             if ($guessed === 0) {
                 return sprintf(
                     /* translators: %d: products checked */
@@ -488,9 +537,9 @@ class SureAsShip_Box_Check {
             <?php endif; ?>
             <button type="button" class="button button-secondary sureasship-check-boxes"><?php echo esc_html(self::button_label($settings)); ?></button>
             <?php if (self::checks_boxes($settings)): ?>
-                <p class="description"><?php esc_html_e('Checks every product that ships against your ticked boxes, as last saved, and lists any that fit none of them: those ship at their own size and weight, with no box weight. It also lists any product with no weight or no size. It runs by itself after you save a change to your boxes or packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
+                <p class="description"><?php esc_html_e('Checks every product that ships against your ticked boxes, as last saved, and lists any that fit none of them: those ship at their own size and weight, with no box weight. It also lists any product with no weight or no size, and any that no carrier takes. It runs by itself after you save a change to your boxes or packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
             <?php else: ?>
-                <p class="description"><?php esc_html_e('Checks every product that ships and lists any with no weight or no size: those are quoted at your Default Weight or Default Dimensions, and automatic booking does not book an order with one. It runs by itself after you save a change to your packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
+                <p class="description"><?php esc_html_e('Checks every product that ships and lists any with no weight or no size: those are quoted at your Default Weight or Default Dimensions, and automatic booking does not book an order with one. It also lists any product that no carrier takes. It runs by itself after you save a change to your packing settings, and whenever a product is saved.', 'sure-as-ship-for-woocommerce'); ?></p>
             <?php endif; ?>
             <p class="sureasship-box-check-status" role="status" aria-live="polite"></p>
             <div class="sureasship-box-check-results"><?php echo self::results_html(self::state()); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in results_html(). ?></div>
@@ -503,7 +552,8 @@ class SureAsShip_Box_Check {
     public static function results_html(array $state): string {
         $listed = self::listed($state);
         $guessed = self::listed_guessed($state);
-        if (empty($state['checked_at']) && $listed === [] && $guessed === []) {
+        $over = self::listed_over_limit($state);
+        if (empty($state['checked_at']) && $listed === [] && $guessed === [] && $over === []) {
             return '';
         }
         $label = self::button_label();
@@ -577,6 +627,29 @@ class SureAsShip_Box_Check {
                     __('Showing the first %1$d of %2$d.', 'sure-as-ship-for-woocommerce'),
                     self::LIST_LIMIT,
                     count($guessed)
+                )) . '</p>';
+            }
+        }
+
+        if ($over !== []) {
+            echo '<h4>' . esc_html(sprintf(
+                /* translators: %d: number of products */
+                _n('%d product is over what any carrier takes', '%d products are over what any carrier takes', count($over), 'sure-as-ship-for-woocommerce'),
+                count($over)
+            )) . '</h4>';
+            echo '<p>' . esc_html__('No carrier takes a parcel this heavy or this long, so a cart with one gets no Sure As Ship rates, only your fallback rate if it\'s on. Check the weight and size on the product\'s Shipping tab.', 'sure-as-ship-for-woocommerce') . '</p>';
+            echo '<ul class="sureasship-box-check-over-limit">';
+            foreach (array_slice($over, 0, self::LIST_LIMIT, true) as $item) {
+                /* translators: 1: product name, 2: why no carrier takes it, in Sure As Ship's words */
+                echo '<li>' . sprintf(esc_html__('%1$s: %2$s', 'sure-as-ship-for-woocommerce'), self::name_html($item['product']), esc_html($item['why'])) . '</li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in name_html().
+            }
+            echo '</ul>';
+            if (count($over) > self::LIST_LIMIT) {
+                echo '<p>' . esc_html(sprintf(
+                    /* translators: 1: products listed, 2: products no carrier takes */
+                    __('Showing the first %1$d of %2$d.', 'sure-as-ship-for-woocommerce'),
+                    self::LIST_LIMIT,
+                    count($over)
                 )) . '</p>';
             }
         }

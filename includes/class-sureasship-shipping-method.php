@@ -450,8 +450,21 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Default Weight (lb)', 'sure-as-ship-for-woocommerce'),
                 'type' => 'decimal',
                 'default' => '0.5',
-                'description' => __('Used for products with no weight, in pounds. Automatic booking does not book an order with such a product: it would buy a label for a guessed parcel.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Used for products with no weight, in pounds, when checkout quotes them at it (below). Automatic booking does not book an order with such a product: it would buy a label for a guessed parcel.', 'sure-as-ship-for-woocommerce'),
                 'desc_tip' => true,
+            ],
+            // 2.0.30 (Relaxacare run-through, 2026-11-28): a $3,499.99 chair with no weight was
+            // quoted as a 0.5 lb parcel. New stores start on "hide"; a store that had settings
+            // before keeps quoting the Default Weight (the settings upgrade), as the Shopify app does.
+            'no_weight_rates' => [
+                'title' => __('When a product in the cart has no weight', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                'default' => 'hide',
+                'options' => [
+                    'hide' => __('Don’t show Sure As Ship rates. Your fallback rate shows, if it’s on.', 'sure-as-ship-for-woocommerce'),
+                    'default_weight' => __('Quote it at the Default Weight.', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('Quoted at the Default Weight, a heavy product with no weight is priced as a light parcel, and the shopper pays too little for shipping. A product that ships in its own boxes is never affected.', 'sure-as-ship-for-woocommerce'),
             ],
             'default_dimensions' => [
                 'title' => __('Default Dimensions (in)', 'sure-as-ship-for-woocommerce'),
@@ -475,14 +488,17 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     'processing' => __('Book when order is Processing', 'sure-as-ship-for-woocommerce'),
                     'completed' => __('Book when order is Completed', 'sure-as-ship-for-woocommerce'),
                 ],
-                'description' => __('Books the service the customer chose at checkout, in the background, when the order reaches this status. With a live key each booking is charged to your Sure As Ship account. An order with a product that has no weight or no size is not booked: an order note and a notice say which product, so you can add them and book it yourself.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Books the service the customer chose at checkout, in the background, when the order reaches this status. With a live key each booking is charged to your Sure As Ship account. An order at one of your own rates is booked as you choose under Your Own Shipping Rates. An order with a product that has no weight or no size is not booked: an order note and a notice say which product, so you can add them and book it yourself.', 'sure-as-ship-for-woocommerce'),
             ],
-            'auto_book_other_rates' => [
-                'title' => __('Orders at Your Own Rates', 'sure-as-ship-for-woocommerce'),
-                'type' => 'checkbox',
-                'label' => __('Also auto-book orders placed at your own shipping rates (free shipping, flat rate) or at the fallback rate, with the cheapest tracked service', 'sure-as-ship-for-woocommerce'),
-                'default' => 'no',
-                'description' => __('Uses the auto-book status above. Picks the cheapest service that comes with a tracking number, priced as your Sure As Ship account pays for it, and notes on the order which one and why. Local pickup orders are never booked. When this is off, those orders wait for you to book them from the order screen.', 'sure-as-ship-for-woocommerce'),
+            // 2.0.30: one choice for each of the store's own rates, replacing the one "Orders at
+            // Your Own Rates" box (Relaxacare run-through, 2026-11-28: a flat rate named White Glove
+            // was booked with a carrier; Jeff: "Choice per rate", as the Shopify app has).
+            'own_rate_rules' => [
+                'title' => __('Your Own Shipping Rates', 'sure-as-ship-for-woocommerce'),
+                'type' => 'own_rate_rules',
+                'default' => ['other' => 'manual', 'fallback' => 'manual'],
+                'keep_unless_shown' => true,
+                'description' => __('For each of your own shipping rates, like free shipping, a flat rate or white glove delivery, choose what happens to an order where the customer picked it. “Book it automatically” books the cheapest tracked service when auto-booking is on, and charges it to your Sure As Ship account. “Leave it for me to book” leaves the order for you to book from the order screen. “Don’t ship these with a carrier” is for deliveries you make yourself: the order is never booked. Orders for local pickup are never booked with a carrier.', 'sure-as-ship-for-woocommerce'),
             ],
             // Before 2.0.22 this also sent the tracking email (as a customer note). That email
             // is now "Order shipped (Sure As Ship)", switched on or off with WooCommerce's
@@ -503,13 +519,33 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'shipping_options_title' => [
                 'title' => __('Shipping Options', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'title',
-                'description' => __('These apply to every shipment booked from this store (not per-order) and are priced into the rates shown at checkout. For a one-off shipment that needs different options, book it in your Sure As Ship account at sureasship.com.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('These apply to every shipment booked from this store (not per-order) and are priced into the rates shown at checkout. When you book an order from its order screen with “Book with Sure As Ship” or “Choose a different service”, you can change its insurance and signature for that shipment. For a one-off shipment that needs other options, book it in your Sure As Ship account at sureasship.com.', 'sure-as-ship-for-woocommerce'),
             ],
             'accessorial_signature' => [
                 'title' => __('Require Signature', 'sure-as-ship-for-woocommerce'),
                 'type'  => 'checkbox',
                 'label' => __('Require signature on delivery for every shipment', 'sure-as-ship-for-woocommerce'),
                 'default' => 'no',
+            ],
+            // 2.0.30 (the hub's Relaxacare round 3, 2026-11-29, Shopify parity): the coverage is
+            // priced into checkout, each parcel insured for what is packed in it (the hub splits
+            // it, items[].declared_value_cents with options.insure).
+            'insurance' => [
+                'title' => __('Insurance', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                'default' => 'none',
+                'options' => [
+                    'none' => __('Don’t add insurance.', 'sure-as-ship-for-woocommerce'),
+                    'every' => __('Insure every shipment for the value of what’s in it.', 'sure-as-ship-for-woocommerce'),
+                    'over' => __('Insure shipments worth more than an amount.', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('A shipment’s value is the price of the items in it; an item sold for $0 counts at its regular price in WooCommerce. The insurance is added to the rates shown at checkout. Canada Post insures a parcel for up to $5,000, Purolator a shipment for up to $5,000, and FedEx and UPS a parcel for up to $50,000; a carrier is not offered for a shipment worth more than it insures.', 'sure-as-ship-for-woocommerce'),
+            ],
+            'insurance_over' => [
+                'title' => __('Insure shipments worth more than ($)', 'sure-as-ship-for-woocommerce'),
+                'type' => 'text',
+                'default' => '',
+                'description' => __('In your store’s currency. A shipment worth this much or less is not insured.', 'sure-as-ship-for-woocommerce'),
             ],
             'accessorial_saturday' => [
                 'title' => __('Saturday Delivery', 'sure-as-ship-for-woocommerce'),
@@ -557,12 +593,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             'fallback_settings' => [
                 'title' => __('Fallback Settings', 'sure-as-ship-for-woocommerce'),
                 'type' => 'title',
-                'description' => __('Shown only when Sure As Ship cannot be reached, or cannot quote for your account (suspended, or BYOC-only with no carrier account set up). When a destination or cart simply cannot be shipped, no rate is shown, so customers never buy shipping you cannot book.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Shown when Sure As Ship has no rate to show: it cannot be reached, it cannot quote for your account (suspended, or BYOC-only with no carrier account set up), no carrier offers a service for the cart and address, or a parcel is over every carrier’s size or weight limit. Also shown for a product with no weight, if you chose that above. You book these orders yourself, or as you choose under Your Own Shipping Rates.', 'sure-as-ship-for-woocommerce'),
             ],
             'fallback_enabled' => [
                 'title' => __('Enable Fallback', 'sure-as-ship-for-woocommerce'),
                 'type' => 'checkbox',
-                'label' => __('Show a flat rate if Sure As Ship is unreachable or cannot quote for your account', 'sure-as-ship-for-woocommerce'),
+                'label' => __('Show a flat rate when Sure As Ship has no rate to show', 'sure-as-ship-for-woocommerce'),
                 'default' => 'yes',
             ],
             'fallback_cost' => [
@@ -1186,6 +1222,261 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             return array_values(array_intersect(self::CARRIERS, $codes));
         }
         return ($settings['pickup_enabled'] ?? 'no') === 'yes' ? self::CARRIERS : [];
+    }
+
+    /**
+     * Whether an enabled Sure As Ship method serves a shipping zone that reaches another country
+     * than $origin: the zone for locations no other zone covers, or a zone with another country,
+     * a state of another country, or a continent in it.
+     */
+    public static function quotes_outside(string $origin): bool {
+        if (!class_exists('WC_Shipping_Zones')) {
+            return false;
+        }
+        $serves = static function (array $methods): bool {
+            foreach ($methods as $method) {
+                if ($method instanceof WC_Shipping_Method && $method->id === 'sureasship' && $method->is_enabled()) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if ($serves((new WC_Shipping_Zone(0))->get_shipping_methods())) {
+            return true;
+        }
+        foreach (WC_Shipping_Zones::get_zones() as $zone) {
+            if (!$serves((array) ($zone['shipping_methods'] ?? []))) {
+                continue;
+            }
+            foreach ((array) ($zone['zone_locations'] ?? []) as $location) {
+                $type = is_object($location) ? (string) $location->type : '';
+                $code = is_object($location) ? strtoupper((string) $location->code) : '';
+                if ($type === 'continent' || ($type === 'country' && $code !== $origin)
+                    || ($type === 'state' && strtok($code, ':') !== $origin)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The store's insurance choice: 'none', 'every' or 'over', and for 'over' the amount (in
+     * the store's base currency, as cents) a shipment must be worth more than.
+     *
+     * @return array{mode: string, over_cents: int}
+     */
+    public static function insurance_choice(): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        $settings = is_array($settings) ? $settings : [];
+        // Absent in a store set up before 2.0.30 until its settings are saved.
+        $mode = is_string($settings['insurance'] ?? null) && in_array($settings['insurance'], ['none', 'every', 'over'], true) ? $settings['insurance'] : 'none';
+        $over = self::insurance_over_problem((string) ($settings['insurance_over'] ?? '')) === '' ? (int) round((float) $settings['insurance_over'] * 100) : 0;
+        if ($mode === 'over' && $over <= 0) {
+            $mode = 'none';
+        }
+        return ['mode' => $mode, 'over_cents' => $mode === 'over' ? $over : 0];
+    }
+
+    /** Why an "Insure shipments worth more than" amount can't be saved, in the Shopify app's words; '' when it can. */
+    public static function insurance_over_problem(string $raw): string {
+        $raw = trim($raw);
+        if ($raw === '') {
+            return __('Enter the amount a shipment must be worth more than to be insured.', 'sure-as-ship-for-woocommerce');
+        }
+        if (!preg_match('/^\d{1,9}(\.\d{1,2})?$/', $raw)) {
+            return __('Insure shipments worth more than must be an amount in dollars, like 500 or 1500.00.', 'sure-as-ship-for-woocommerce');
+        }
+        $cents = (int) round((float) $raw * 100);
+        if ($cents < 1 || $cents > 10000000) {
+            return __('Insure shipments worth more than must be between $0.01 and $100,000.00.', 'sure-as-ship-for-woocommerce');
+        }
+        return '';
+    }
+
+    /**
+     * The insurance choice as posted. One the page does not offer, or "worth more than" with
+     * an amount that can't be saved, keeps what was saved, and the page says why.
+     */
+    public function validate_insurance_field($key, $value) {
+        $value = sanitize_key((string) $value);
+        $saved = (string) $this->get_option($key, 'none');
+        if (!in_array($value, ['none', 'every', 'over'], true)) {
+            WC_Admin_Settings::add_error(__('Insurance is not one of the choices on the page.', 'sure-as-ship-for-woocommerce'));
+            return $saved;
+        }
+        if ($value === 'over') {
+            $post = $this->get_post_data();
+            $problem = self::insurance_over_problem(sanitize_text_field(wp_unslash((string) ($post[$this->get_field_key('insurance_over')] ?? ''))));
+            if ($problem !== '') {
+                WC_Admin_Settings::add_error($problem);
+                return $saved;
+            }
+        }
+        return $value;
+    }
+
+    /** The amount as posted, when it can be saved; else the saved one (validate_insurance_field says why). */
+    public function validate_insurance_over_field($key, $value) {
+        $value = sanitize_text_field(wp_unslash((string) $value));
+        if (trim($value) === '' || self::insurance_over_problem($value) === '') {
+            return trim($value);
+        }
+        return (string) $this->get_option($key, '');
+    }
+
+    /** What may happen to an order at one of the store's own rates (Your Own Shipping Rates). */
+    public const OWN_RATE_AUTO = 'auto';
+    public const OWN_RATE_MANUAL = 'manual';
+    public const OWN_RATE_NEVER = 'never';
+    /** The choices' keys, for code that runs before init (the settings upgrade), where no label may be translated. */
+    public const OWN_RATE_KEYS = [self::OWN_RATE_AUTO, self::OWN_RATE_MANUAL, self::OWN_RATE_NEVER];
+
+    /** @return array<string, string> choice => words, in the Shopify app's words */
+    public static function own_rate_choices(): array {
+        return [
+            self::OWN_RATE_AUTO => __('Book it automatically with the cheapest tracked service', 'sure-as-ship-for-woocommerce'),
+            self::OWN_RATE_MANUAL => __('Leave it for me to book', 'sure-as-ship-for-woocommerce'),
+            self::OWN_RATE_NEVER => __('Don’t ship these with a carrier', 'sure-as-ship-for-woocommerce'),
+        ];
+    }
+
+    /**
+     * The store's choice for each of its own rates: 'other' (any rate not listed, such as one
+     * added later), 'fallback' (our fallback rate) and 'instance:<id>' (a shipping method in a
+     * zone), each 'auto', 'manual' or 'never'. A store saved before 2.0.30 had one box for all
+     * of them, "Also auto-book orders placed at your own shipping rates ... or at the fallback
+     * rate": on is 'auto' for every rate, off is 'manual', so nothing it books changes.
+     *
+     * @param array<string, mixed> $settings The store-wide settings
+     * @return array<string, string>
+     */
+    public static function own_rate_rules_from(array $settings): array {
+        $legacy = ($settings['auto_book_other_rates'] ?? 'no') === 'yes' ? self::OWN_RATE_AUTO : self::OWN_RATE_MANUAL;
+        $saved = is_array($settings['own_rate_rules'] ?? null) ? $settings['own_rate_rules'] : null;
+        // The keys, not own_rate_choices(): the upgrade calls this at plugins_loaded, and a label translated
+        // there logs WordPress's "triggered too early" notice (TD1).
+        $choices = self::OWN_RATE_KEYS;
+        $rules = [];
+        foreach ((array) $saved as $key => $choice) {
+            $key = (string) $key;
+            if (self::is_own_rate_key($key) && in_array($choice, $choices, true)) {
+                $rules[$key] = (string) $choice;
+            }
+        }
+        $rules['other'] = $rules['other'] ?? ($saved === null ? $legacy : self::OWN_RATE_MANUAL);
+        $rules['fallback'] = $rules['fallback'] ?? ($saved === null ? $legacy : $rules['other']);
+        return $rules;
+    }
+
+    /** The store's saved choices (own_rate_rules_from). */
+    public static function own_rate_rules(): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        return self::own_rate_rules_from(is_array($settings) ? $settings : []);
+    }
+
+    private static function is_own_rate_key(string $key): bool {
+        return $key === 'other' || $key === 'fallback' || (bool) preg_match('/^instance:[1-9][0-9]*$/', $key);
+    }
+
+    /**
+     * The store's own rates, one row per shipping method in a zone that is neither Sure As
+     * Ship nor local pickup (which is never booked), named as the customer sees it at
+     * checkout, with its zone: 'instance:<id>' => ['name' => ..., 'zone' => ...].
+     *
+     * @return array<string, array{name: string, zone: string}>
+     */
+    public static function own_rate_rows(): array {
+        if (!class_exists('WC_Shipping_Zones')) {
+            return [];
+        }
+        $zones = [];
+        foreach (WC_Shipping_Zones::get_zones() as $zone) {
+            $zones[] = [(string) ($zone['zone_name'] ?? ''), (array) ($zone['shipping_methods'] ?? [])];
+        }
+        $rest = new WC_Shipping_Zone(0);
+        $zones[] = [$rest->get_zone_name(), $rest->get_shipping_methods()];
+
+        $rows = [];
+        foreach ($zones as [$zone_name, $methods]) {
+            foreach ($methods as $method) {
+                if (!$method instanceof WC_Shipping_Method || $method->id === 'sureasship'
+                    || in_array($method->id, SureAsShip_Order_Handler::PICKUP_METHOD_IDS, true) || (int) $method->instance_id <= 0) {
+                    continue;
+                }
+                $rows['instance:' . (int) $method->instance_id] = [
+                    'name' => trim(wp_strip_all_tags((string) $method->get_title())) ?: (string) $method->get_method_title(),
+                    'zone' => $zone_name,
+                ];
+            }
+        }
+        return $rows;
+    }
+
+    /**
+     * Your Own Shipping Rates: a choice for each of the store's own rates, its fallback rate,
+     * and any other rate. A page drawn before 2.0.30 had none of these rows, so saving it keeps
+     * the saved choices (validate_own_rate_rules_field).
+     */
+    public function generate_own_rate_rules_html($key, $data) {
+        $field_key = $this->get_field_key($key);
+        $rules = self::own_rate_rules_from(is_array($this->settings) ? $this->settings : []);
+        $choices = self::own_rate_choices();
+        $rows = [];
+        foreach (self::own_rate_rows() as $row_key => $row) {
+            $rows[$row_key] = [
+                /* translators: 1: a shipping rate's name, 2: its shipping zone */
+                'label' => sprintf(__('“%1$s” (%2$s)', 'sure-as-ship-for-woocommerce'), $row['name'], $row['zone']),
+                'help' => '',
+            ];
+        }
+        $rows['fallback'] = [
+            /* translators: %s: the fallback rate's name */
+            'label' => sprintf(__('Your fallback rate, “%s”', 'sure-as-ship-for-woocommerce'), (string) $this->get_option('fallback_label', __('Standard Shipping', 'sure-as-ship-for-woocommerce'))),
+            'help' => '',
+        ];
+        $rows['other'] = [
+            'label' => __('Any other rate of yours', 'sure-as-ship-for-woocommerce'),
+            'help' => __('A rate that isn’t listed here, such as one you add to a shipping zone later.', 'sure-as-ship-for-woocommerce'),
+        ];
+        ob_start();
+        ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><span id="<?php echo esc_attr($field_key); ?>_legend"><?php echo esc_html((string) $data['title']); ?></span></th>
+            <td class="forminp">
+                <fieldset class="sureasship-own-rates" aria-labelledby="<?php echo esc_attr($field_key); ?>_legend" aria-describedby="<?php echo esc_attr($field_key); ?>_description">
+                    <p class="description" id="<?php echo esc_attr($field_key); ?>_description"><?php echo esc_html((string) ($data['description'] ?? '')); ?></p>
+                    <?php foreach ($rows as $row_key => $row) : $id = $field_key . '_' . sanitize_html_class(str_replace(':', '_', $row_key)); ?>
+                        <p class="sureasship-own-rate">
+                            <label for="<?php echo esc_attr($id); ?>"><?php echo esc_html($row['label']); ?></label><br>
+                            <select id="<?php echo esc_attr($id); ?>" name="<?php echo esc_attr($field_key); ?>[<?php echo esc_attr($row_key); ?>]"<?php if ($row['help'] !== '') : ?> aria-describedby="<?php echo esc_attr($id); ?>_help"<?php endif; ?>>
+                                <?php foreach ($choices as $choice => $words) : ?>
+                                    <option value="<?php echo esc_attr($choice); ?>" <?php selected($rules[$row_key] ?? $rules['other'], $choice); ?>><?php echo esc_html($words); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                            <?php if ($row['help'] !== '') : ?><br><span class="description" id="<?php echo esc_attr($id); ?>_help"><?php echo esc_html($row['help']); ?></span><?php endif; ?>
+                        </p>
+                    <?php endforeach; ?>
+                    <input type="hidden" name="<?php echo esc_attr($field_key); ?>_shown" value="1">
+                </fieldset>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * The choices as sent: known keys and choices only, with 'other' and 'fallback' always
+     * there. A page that did not draw the rows (one from before 2.0.30) keeps what is saved.
+     *
+     * @return array<string, string>
+     */
+    public function validate_own_rate_rules_field($key, $value) {
+        $post = $this->get_post_data();
+        if (empty($post[$this->get_field_key($key) . '_shown'])) {
+            return self::own_rate_rules_from(is_array($this->settings) ? $this->settings : []);
+        }
+        return self::own_rate_rules_from(['own_rate_rules' => is_array($value) ? wp_unslash($value) : []]);
     }
 
     /** A zone's maximum: blank (the settings page's), or 0 to 20. */
@@ -2716,11 +3007,21 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             return;
         }
 
+        // A product with no weight would be quoted as a Default Weight parcel: unless the
+        // merchant chose that, no Sure As Ship rate, and the fallback shows if it is on
+        // (2.0.30, as the Shopify app's "When a product in the cart has no weight").
+        $no_weight = $this->products_with_no_weight($package);
+        if ($no_weight !== [] && self::no_weight_rates_choice() === 'hide') {
+            $this->log_warning('rates.no_weight', sprintf('No Sure As Ship rates: no weight on %s.', implode(', ', $no_weight)));
+            $this->add_fallback_rate($from_country, $dest_country);
+            return;
+        }
+
         $cache_key = $this->get_cache_key($package);
         $cached_rates = get_transient($cache_key);
 
         if (is_array($cached_rates)) {
-            $this->add_rates_from_api($cached_rates);
+            $this->add_rates_from_api($cached_rates, $from_country, $dest_country);
             return;
         }
 
@@ -2755,9 +3056,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             }
 
             // Network failures, server errors and a rate limit (429) mean "unreachable for
-            // now": fallback, held for the minute. Any other 4xx means this cart or
-            // destination cannot be shipped: no rate at all.
-            if ($rates->get_error_code() !== 'no_items' && SureAsShip_API::is_temporary_failure($status)) {
+            // now": fallback, held for the minute. So does a parcel over every carrier's
+            // size or weight limit (2.0.30, as the Shopify checkout does: the hub says so in
+            // details.reason when that is all that is wrong). Any other 4xx means this
+            // request is wrong (an address carriers cannot read): no rate at all.
+            if ($rates->get_error_code() !== 'no_items'
+                && (SureAsShip_API::is_temporary_failure($status) || self::is_over_carrier_limits($rates))) {
                 set_transient($cache_key . '_down', 1, MINUTE_IN_SECONDS);
                 $this->add_fallback_rate($from_country, $dest_country);
             }
@@ -2782,7 +3086,46 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         set_transient($cache_key, $rates, (empty($rates) ? 5 : 15) * MINUTE_IN_SECONDS);
 
         // Add rates to WooCommerce
-        $this->add_rates_from_api($rates);
+        $this->add_rates_from_api($rates, $from_country, $dest_country);
+    }
+
+    /** The hub's reason on a /rates 422 whose only problem is a parcel no carrier takes. */
+    public const OVER_CARRIER_LIMITS_REASON = 'parcel_over_carrier_limits';
+
+    /**
+     * Whether /rates refused the cart only because a parcel is over every carrier's limits
+     * (150 lb, 108 in a side): its 422 then carries details.reason parcel_over_carrier_limits
+     * (hub de81599b9). Never read from the message text.
+     */
+    public static function is_over_carrier_limits(WP_Error $error): bool {
+        $data = $error->get_error_data();
+        $response = is_array($data) && is_array($data['response'] ?? null) ? $data['response'] : [];
+        return (int) ($data['status'] ?? 0) === 422
+            && is_array($response['details'] ?? null)
+            && ($response['details']['reason'] ?? '') === self::OVER_CARRIER_LIMITS_REASON;
+    }
+
+    /** "When a product in the cart has no weight": 'hide' or 'default_weight'. */
+    public static function no_weight_rates_choice(): string {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        return is_array($settings) && ($settings['no_weight_rates'] ?? 'hide') === 'default_weight' ? 'default_weight' : 'hide';
+    }
+
+    /**
+     * The cart's products that ship with no weight (SureAsShip_API::missing_facts, so a product
+     * in its own boxes is never one), by name. A missing size still takes the Default Dimensions.
+     *
+     * @return list<string>
+     */
+    private function products_with_no_weight(array $package): array {
+        $names = [];
+        foreach ((array) ($package['contents'] ?? []) as $item) {
+            $product = is_array($item) ? ($item['data'] ?? null) : null;
+            if ($product instanceof WC_Product && $product->needs_shipping() && SureAsShip_API::missing_facts($product)['weight']) {
+                $names[] = $product->get_name();
+            }
+        }
+        return array_values(array_unique($names));
     }
 
     /**
@@ -3054,7 +3397,13 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
     /**
      * Add rates from API response
      */
-    private function add_rates_from_api(array $rates) {
+    private function add_rates_from_api(array $rates, string $from_country, string $dest_country) {
+        // No carrier offers a service for this cart and address: the fallback, if it is on,
+        // so the shopper can still check out (2.0.30, as the Shopify checkout does).
+        if ($rates === []) {
+            $this->add_fallback_rate($from_country, $dest_country);
+            return;
+        }
         // A rate whose U.S. duty cannot be prepaid would sell the shopper shipping that
         // can never be booked as sold. A rate whose duty the recipient pays is still offered.
         $rates = array_filter($rates, static fn($rate) => !self::is_us_ddp_unavailable((array) $rate));
@@ -3066,6 +3415,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             $rates = array_filter($rates, static fn($rate) => (((array) $rate)['duty_status'] ?? '') !== 'unavailable');
         }
         if (empty($rates)) {
+            // Each could not be offered: the fallback, which keeps to the same duty rules.
+            $this->add_fallback_rate($from_country, $dest_country);
             return;
         }
 
@@ -3130,6 +3481,12 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
             if ($offered > 0 && $rates === []) {
                 $this->log_warning('rates.all_hidden', sprintf('All %d rate(s) were for hidden services, so no Sure As Ship rate was shown.', $offered));
             }
+        }
+        if ($rates === []) {
+            // Every service quoted is one the merchant does not offer here: the fallback, as
+            // the Shopify checkout gives it when its own filters leave nothing.
+            $this->add_fallback_rate($from_country, $dest_country);
+            return;
         }
 
         // A prepaid duty goes on its own untaxed line beside shipping (add_duty_fees), in
@@ -3405,6 +3762,8 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 $settings['default_weight'] ?? null,
                 $settings['default_dimensions'] ?? null,
                 $settings['accessorial_signature'] ?? null,
+                $settings['insurance'] ?? null,
+                $settings['insurance_over'] ?? null,
                 $settings['accessorial_saturday'] ?? null,
                 $settings['accessorial_hold'] ?? null,
                 // The dates and day counts shoppers see count it.

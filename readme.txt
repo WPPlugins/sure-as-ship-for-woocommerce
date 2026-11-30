@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 2.0.29
+Stable tag: 2.0.30
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,11 +99,11 @@ Yes. Create a test API key (it starts with sas_test_). Rates are real, but booki
 
 = What happens if Sure As Ship can't be reached? =
 
-If you enable the fallback, customers see the flat rate you set. The same applies if Sure As Ship cannot quote for your account (it is suspended, or it is BYOC-only with no carrier account set up), and an admin notice tells you why. You then book those orders from the order screen with "Book with Sure As Ship". If a destination or cart cannot be shipped at all, no Sure As Ship rate is shown.
+If you enable the fallback, customers see the flat rate you set. The same applies if Sure As Ship cannot quote for your account (it is suspended, or it is BYOC-only with no carrier account set up), and an admin notice tells you why. It also shows when no carrier offers a service for the cart and address, and when a parcel is over every carrier's size or weight limit. You then book those orders from the order screen with "Book with Sure As Ship", or as you choose under Your Own Shipping Rates.
 
 = What if a product has no dimensions or weight? =
 
-The default dimensions (12x8x6 in) and weight (0.5 lb) in the settings are used. Add real dimensions to your products for accurate rates.
+A product with no weight shows no Sure As Ship rate at checkout, only your fallback rate if it is on, unless you choose to quote it at the Default Weight (0.5 lb) under "When a product in the cart has no weight". A store set up before 2.0.30 keeps quoting it at the Default Weight. A product with no dimensions is packed at the Default Dimensions (12x8x6 in). Automatic booking books neither, so add real weights and dimensions to your products for accurate rates.
 
 = Can I ship orders that used flat rate or free shipping? =
 
@@ -137,6 +137,21 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.30 =
+* New: Your Own Shipping Rates replaces "Orders at Your Own Rates". For each of your own rates, the fallback rate and any other rate, choose "Book it automatically with the cheapest tracked service", "Leave it for me to book" or "Don't ship these with a carrier", for deliveries you make yourself. A store with the old box on gets "Book it automatically" for every rate, and one with it off gets "Leave it for me to book", so nothing changes until you choose
+* New: A local pickup order, an order at a rate you don't ship with a carrier, and a cancelled order can't be booked. The order screen says why in place of the Book button
+* New: An order cancelled after its label was booked gets an order note, a warning on the order screen and a notice on the orders screen until the label is voided. Nothing is voided for you, as the parcel may already have shipped
+* New: "When a product in the cart has no weight": a new store shows no Sure As Ship rate for such a cart, only the fallback rate if it's on, so a heavy product is never priced as a light parcel. A store set up before keeps quoting it at the Default Weight
+* New: The fallback rate also shows when no carrier offers a service for the cart and address, and when a parcel is over every carrier's size or weight limit, so shoppers can still check out
+* New: Insurance, under Shipping Options: don't add it, insure every shipment, or insure shipments worth more than an amount. Each parcel is insured for what's packed in it, and the coverage is in the rates shown at checkout. In the Book dialog, "For this shipment" changes insurance and signature for that booking
+* New: Auto-book says when only the customer's phone number stops a parcel to another country, and the Book dialog names each service that needs it. The settings page advises requiring the phone at checkout when your checkout leaves it optional
+* New: The Book dialog says what duty is in each price, with any carrier brokerage apart from it, or that the duty couldn't be estimated
+* New: The Book dialog marks the customer's choice, the cheapest tracked service and any service with no tracking
+* New: Void Return, beside each return on the order screen, cancels a return you no longer need. A return stays on the order screen after its shipment is voided
+* New: The settings page and Test Connection say when your Sure As Ship account can't ship outside Canada yet
+* New: The product check under Box Sizes names any product too heavy or too long for every carrier
+* Fix: An order that can no longer be booked leaves the "could not book these orders automatically" notice
 
 = 2.0.29 =
 * New: Carriers for Pickup, under Carrier Pickup, replaces Enable Pickup. Tick the carriers that should collect your orders. A shipment with any other carrier is not picked up, so you drop it off. A store with pickups on gets every carrier ticked, so nothing changes until you untick one
@@ -350,6 +365,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.30 =
+Choose what happens to orders at each of your own shipping rates. Local pickup and cancelled orders are never booked. The fallback rate shows when no carrier takes the cart.
 
 = 2.0.29 =
 Choose which carriers pick up your orders under Carriers for Pickup. A store with pickups on keeps them for every carrier.

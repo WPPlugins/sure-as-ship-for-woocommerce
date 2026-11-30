@@ -474,7 +474,9 @@
     flex-wrap: wrap;
 }
 
-.sureasship-rate-source {
+/* A service the order can't take as it stands (no customer phone number), likewise. */
+.sureasship-rate-source,
+.sureasship-rate-note {
     flex-basis: 100%;
     font-size: 13px;
     color: #50575e;
@@ -1082,6 +1084,13 @@
     margin-left: 6px;
 }
 
+.sureasship-return-voided {
+    font-size: 12px;
+    font-weight: 600;
+    color: #8a2424;
+    margin-left: 6px;
+}
+
 .sureasship-return-tracking {
     color: #50575e;
     margin-top: 3px;
@@ -1116,6 +1125,22 @@
 .sureasship-rates-list legend {
     font-weight: 600;
     margin-bottom: 8px;
+}
+
+/* "For this shipment": insurance and signature for this booking, above the services. */
+.sureasship-for-shipment {
+    border: 0;
+    margin: 0 0 16px;
+    padding: 0;
+}
+
+.sureasship-for-shipment legend {
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.sureasship-insurance-refusals {
+    margin: 8px 0 0;
 }
 
 .sureasship-rate-option label {

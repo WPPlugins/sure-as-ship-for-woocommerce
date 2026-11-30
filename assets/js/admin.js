@@ -86,6 +86,7 @@
             $(document).on('click', '.sureasship-check-boxes', this.checkBoxes.bind(this));
             $(document).on('click', '.sureasship-book-shipment', this.bookShipment.bind(this));
             $(document).on('click', '.sureasship-void-shipment', this.voidShipment.bind(this));
+            $(document).on('click', '.sureasship-void-return', this.voidReturn.bind(this));
             $(document).on('click', '.sureasship-refresh-tracking', this.refreshTracking.bind(this));
             $(document).on('click', '.sureasship-get-quote', this.getQuote.bind(this));
 
@@ -94,6 +95,8 @@
             $(document).on('keydown', this.handleModalKeydown.bind(this));
             $(document).on('change', 'input[name="sureasship_rate"]', this.selectRate.bind(this));
             $(document).on('click', '.sureasship-confirm-booking', this.confirmBooking.bind(this));
+            // "For this shipment": a changed box re-quotes, so the prices shown include it.
+            $(document).on('change', '#sureasship-quote-modal .sureasship-insure, #sureasship-quote-modal .sureasship-signature', this.changeForShipment.bind(this));
 
             $(document).on('click', '.sureasship-add-box', this.addBox.bind(this));
             $(document).on('click', '.sureasship-delete-box', this.deleteBox.bind(this));
@@ -602,6 +605,8 @@
 
             self.currentOrderId = orderId;
             self.selectedRate = null;
+            // The store's insurance and signature until the merchant changes a box.
+            self.forShipment = {};
             self.currentOriginId = $('#sureasship_origin_id').val() || '';
             self.lastFocus = $button;
 
@@ -614,7 +619,7 @@
 
             self.setBusy($button, t('getting_quote', 'Getting rates...'));
 
-            self.post('sureasship_get_quote', { order_id: orderId, origin_id: self.currentOriginId })
+            self.post('sureasship_get_quote', $.extend({ order_id: orderId, origin_id: self.currentOriginId }, self.forShipment))
                 .done(function (response) {
                     if (response.success) {
                         self.displayQuoteResult(response.data);
@@ -640,7 +645,7 @@
             $modal.find('.sureasship-confirm-booking').prop('disabled', true);
             $modal.find('.sureasship-loading-state').removeClass('sureasship-hidden');
             $modal.find('.sureasship-quote-result, .sureasship-error-state').addClass('sureasship-hidden');
-            self.post('sureasship_get_quote', { order_id: self.currentOrderId, origin_id: self.currentOriginId || '' })
+            self.post('sureasship_get_quote', $.extend({ order_id: self.currentOrderId, origin_id: self.currentOriginId || '' }, self.forShipment || {}))
                 .done(function (response) {
                     if (response.success) {
                         self.displayQuoteResult($.extend({}, response.data, { selected_key: keepKey }));
@@ -653,9 +658,48 @@
                 });
         },
 
+        /**
+         * A "For this shipment" box changed: keep the choice and quote again with it, keeping the
+         * service the merchant had picked.
+         */
+        changeForShipment: function (e) {
+            var $modal = $('#sureasship-quote-modal');
+            // Focus comes back to the box that changed, not the services, once the prices are in.
+            this.refocus = $(e.currentTarget).hasClass('sureasship-insure') ? '.sureasship-insure' : '.sureasship-signature';
+            this.forShipment = {
+                insure: $modal.find('.sureasship-insure').is(':checked') ? '1' : '0',
+                signature: $modal.find('.sureasship-signature').is(':checked') ? '1' : '0'
+            };
+            this.reloadQuote(this.selectedRate ? this.selectedRate.key : '');
+        },
+
+        /**
+         * "For this shipment": "Insure for $X" (only when the order can be insured) and
+         * "Signature required", as this quote was asked, and each carrier left out for the value.
+         */
+        displayForShipment: function (info) {
+            var $modal = $('#sureasship-quote-modal');
+            var $group = $modal.find('.sureasship-for-shipment');
+            if (!info) {
+                $group.addClass('sureasship-hidden');
+                return;
+            }
+            $group.removeClass('sureasship-hidden');
+            $modal.find('.sureasship-insure-label').toggleClass('sureasship-hidden', !info.insure_offered);
+            $modal.find('.sureasship-insure').prop('checked', !!info.insure_checked);
+            $modal.find('.sureasship-insure-text').text(info.insure_text || '');
+            $modal.find('.sureasship-signature').prop('checked', !!info.signature_checked);
+            var $refusals = $modal.find('.sureasship-insurance-refusals').empty();
+            (info.refusals || []).forEach(function (refusal) {
+                $('<p></p>').text(refusal).appendTo($refusals);
+            });
+            $refusals.toggleClass('sureasship-hidden', !(info.refusals || []).length);
+        },
+
         displayQuoteResult: function (data) {
             var $modal = $('#sureasship-quote-modal');
             var $ratesList = $modal.find('.sureasship-rates').empty();
+            this.displayForShipment(data.for_this_shipment);
 
             $modal.find('.sureasship-loading-state').addClass('sureasship-hidden');
             $modal.find('.sureasship-quote-result').removeClass('sureasship-hidden');
@@ -700,6 +744,18 @@
                 if (rate.source_text) {
                     $('<span class="sureasship-rate-source"></span>').text(rate.source_text).appendTo($label);
                 }
+                // The customer's choice, the cheapest tracked one, or no tracking.
+                if (rate.about_text) {
+                    $('<span class="sureasship-rate-note"></span>').text(rate.about_text).appendTo($label);
+                }
+                // The duty inside the price, or that none could be estimated.
+                if (rate.duty_text) {
+                    $('<span class="sureasship-rate-note"></span>').text(rate.duty_text).appendTo($label);
+                }
+                // A service that needs the customer's phone number, on an order with none.
+                if (rate.phone_text) {
+                    $('<span class="sureasship-rate-note"></span>').text(rate.phone_text).appendTo($label);
+                }
 
                 $option.append($radio, $label).appendTo($ratesList);
             });
@@ -713,6 +769,10 @@
                 $preselected.prop('checked', true).trigger('change').trigger('focus');
             } else {
                 $ratesList.find('input').first().trigger('focus');
+            }
+            if (this.refocus) {
+                $modal.find(this.refocus).trigger('focus');
+                this.refocus = null;
             }
         },
 
@@ -747,7 +807,8 @@
             $content.addClass('sureasship-loading');
 
             var booked = self.selectedRate;
-            self.post('sureasship_book_with_service', withExportDeclaration({
+            // With the "For this shipment" boxes, once changed (else the store's settings).
+            self.post('sureasship_book_with_service', withExportDeclaration($.extend({
                 order_id: self.currentOrderId,
                 courier_code: booked.courier_code,
                 service_code: booked.service_code,
@@ -757,7 +818,7 @@
                 // Never charged above the price shown here (the API answers PRICE_CHANGED).
                 expected_price_cents: typeof booked.price_cents === 'number' ? String(booked.price_cents) : '',
                 origin_id: self.currentOriginId || ''
-            }))
+            }, self.forShipment || {})))
                 .done(function (response) {
                     if (response.success) {
                         showBookingWarnings(response);
@@ -914,6 +975,39 @@
                 .fail(function () {
                     window.alert(t('error'));
                     SureAsShip.clearBusy($button, label);
+                });
+        },
+
+        // The question names the return (data-confirm). What came back is an order note; a
+        // label the carrier has not confirmed voided is said before the page reloads.
+        voidReturn: function (e) {
+            e.preventDefault();
+
+            var $button = $(e.currentTarget);
+            if (!window.confirm($button.data('confirm'))) {
+                return;
+            }
+
+            this.setBusy($button, t('voiding_return', 'Voiding return...'));
+
+            this.post('sureasship_void_return', {
+                order_id: $button.data('order-id'),
+                return_id: String($button.data('return-id'))
+            })
+                .done(function (response) {
+                    if (response.success) {
+                        if (response.data && response.data.carrier_unconfirmed) {
+                            window.alert(response.data.message);
+                        }
+                        window.location.reload();
+                        return;
+                    }
+                    window.alert(errorMessage(response));
+                    SureAsShip.clearBusy($button, t('void_return', 'Void Return'));
+                })
+                .fail(function () {
+                    window.alert(t('error'));
+                    SureAsShip.clearBusy($button, t('void_return', 'Void Return'));
                 });
         },
 

@@ -32,6 +32,28 @@ class SureAsShip_Order_Handler {
         'pickup_credited_cents', 'already_credited_cents', 'pickup_fee_kept_cents', 'statement_kept_cents',
     ];
 
+    /** create's refusal of a carrier that can't insure the order's value (details.carrier names it). */
+    public const INSURANCE_OVER_LIMIT = 'INSURANCE_OVER_LIMIT';
+
+    /**
+     * What auto-book says when create refused the carrier for the value: the hub's sentence for
+     * it (details.refusal, the limit and the value) and a remedy for an order nobody is looking
+     * at (the Shopify app's auto-book says "Book it from the Shipments page ..."). Without
+     * details.refusal, the hub's message as is. '' for any other error.
+     */
+    public static function insurance_over_limit_note(WP_Error $error): string {
+        $data = $error->get_error_data();
+        $response = is_array($data) && is_array($data['response'] ?? null) ? $data['response'] : [];
+        if (($response['code'] ?? '') !== self::INSURANCE_OVER_LIMIT) {
+            return '';
+        }
+        $refusal = is_array($response['details'] ?? null) && is_string($response['details']['refusal'] ?? null) ? trim($response['details']['refusal']) : '';
+        if ($refusal !== '') {
+            return $refusal . ' ' . __('Book it from the order screen without insurance, or with another carrier.', 'sure-as-ship-for-woocommerce');
+        }
+        return is_string($response['error'] ?? null) ? trim($response['error']) : '';
+    }
+
     /** Shipping methods the customer collects from the store: never booked with a carrier. */
     public const PICKUP_METHOD_IDS = ['local_pickup', 'pickup_location'];
 
@@ -362,35 +384,86 @@ class SureAsShip_Order_Handler {
             return false;
         }
 
-        return $this->order_uses_sureasship($order)
-            || (self::books_other_rates() && $this->is_other_rate_order($order));
-    }
-
-    /**
-     * Whether the merchant turned on "book the cheapest tracked service" for orders
-     * placed at their own shipping rates or at the fallback rate (off by default).
-     */
-    public static function books_other_rates(): bool {
-        $settings = get_option('woocommerce_sureasship_settings', []);
-        return is_array($settings) && ($settings['auto_book_other_rates'] ?? 'no') === 'yes';
-    }
-
-    /**
-     * Whether the order was placed at a rate that names no Sure As Ship service: one of
-     * the store's own methods (free shipping, flat rate) or our fallback rate. An order
-     * with no shipping line, or one the customer collects (local pickup), is not one.
-     */
-    public function is_other_rate_order(WC_Order $order): bool {
-        $methods = $order->get_shipping_methods();
-        if (empty($methods)) {
-            return false;
+        if ($this->get_order_rate_data($order) !== null) {
+            return true;
         }
+        $rule = $this->own_rate_rule($order);
+        // The fallback rate whose rule is "leave it for me" is still taken up: run_auto_book
+        // notes on the order why it waits, as before 2.0.30.
+        return $rule === SureAsShip_Shipping_Method::OWN_RATE_AUTO
+            || ($rule === SureAsShip_Shipping_Method::OWN_RATE_MANUAL && ($this->own_rate($order)['key'] ?? '') === 'fallback');
+    }
+
+    /**
+     * The order's own rate, the one it was placed at that names no Sure As Ship service: one
+     * of the store's methods (free shipping, flat rate) or our fallback rate. Its key in Your
+     * Own Shipping Rates ('instance:<id>', 'fallback', else 'other') and its name as the
+     * customer saw it. Null when the order is at one of our rates, has no shipping line, or
+     * is for local pickup, which is never booked (booking_refusal).
+     *
+     * @return array{key: string, name: string}|null
+     */
+    public function own_rate(WC_Order $order): ?array {
+        $methods = $order->get_shipping_methods();
+        if (empty($methods) || $this->get_order_rate_data($order) !== null || $this->is_pickup_order($order)) {
+            return null;
+        }
+        $rules = SureAsShip_Shipping_Method::own_rate_rules();
+        $strictness = [SureAsShip_Shipping_Method::OWN_RATE_AUTO => 0, SureAsShip_Shipping_Method::OWN_RATE_MANUAL => 1, SureAsShip_Shipping_Method::OWN_RATE_NEVER => 2];
+        $own = null;
+        // An order with two shipping lines follows the stricter of their choices.
         foreach ($methods as $method) {
-            if (in_array($method->get_method_id(), self::PICKUP_METHOD_IDS, true)) {
-                return false;
+            if ($method->get_method_id() === 'sureasship') {
+                $key = 'fallback';
+            } else {
+                $instance = 'instance:' . (int) $method->get_instance_id();
+                $key = isset($rules[$instance]) ? $instance : 'other';
+            }
+            if ($own === null || $strictness[$rules[$key]] > $strictness[$rules[$own['key']]]) {
+                $own = ['key' => $key, 'name' => (string) $method->get_name()];
             }
         }
-        return $this->get_order_rate_data($order) === null;
+        return $own;
+    }
+
+    /** What the merchant chose for the order's own rate ('auto', 'manual' or 'never'), or null (own_rate). */
+    public function own_rate_rule(WC_Order $order): ?string {
+        $own = $this->own_rate($order);
+        return $own === null ? null : SureAsShip_Shipping_Method::own_rate_rules()[$own['key']];
+    }
+
+    /** Whether the customer chose to collect the order (local pickup). */
+    public function is_pickup_order(WC_Order $order): bool {
+        foreach ($order->get_shipping_methods() as $method) {
+            if (in_array($method->get_method_id(), self::PICKUP_METHOD_IDS, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Why this order can't be booked with a carrier, in a sentence the order screen shows in
+     * place of its Book button; '' when it can. Every booking asks it (book_with_lock), so a
+     * page left open from before is refused too. The Shopify app refuses the same orders in
+     * the same words (hub 2026-11-28).
+     */
+    public function booking_refusal(WC_Order $order): string {
+        if ($order->has_status('cancelled')) {
+            return __('This order was cancelled, so it can’t be booked.', 'sure-as-ship-for-woocommerce');
+        }
+        if ($this->is_pickup_order($order)) {
+            return __('The customer chose local pickup for this order, so it isn’t shipped with a carrier.', 'sure-as-ship-for-woocommerce');
+        }
+        $own = $this->own_rate($order);
+        if ($own !== null && SureAsShip_Shipping_Method::own_rate_rules()[$own['key']] === SureAsShip_Shipping_Method::OWN_RATE_NEVER) {
+            return sprintf(
+                /* translators: %s: the order's shipping rate, as the customer saw it */
+                __('You chose not to ship orders at “%s” with a carrier. To book this one, change it under Your Own Shipping Rates in the Sure As Ship settings.', 'sure-as-ship-for-woocommerce'),
+                $own['name']
+            );
+        }
+        return '';
     }
 
     /**
@@ -412,6 +485,75 @@ class SureAsShip_Order_Handler {
             SureAsShip_API::format_money_text($price_cents - $tax_cents, $currency),
             SureAsShip_API::format_money_text($tax_cents, $currency)
         );
+    }
+
+    /**
+     * The Book dialog's words for what sets a service apart: the customer picked it, it is the
+     * cheapest with tracking, or it has none (the Shopify app's shipments.php notes). '' for neither.
+     */
+    private static function about_text(bool $picked, bool $cheapest, bool $tracked): string {
+        $about = [];
+        if ($picked) {
+            $about[] = __('The customer’s choice.', 'sure-as-ship-for-woocommerce');
+        }
+        if ($cheapest) {
+            $about[] = __('Cheapest tracked.', 'sure-as-ship-for-woocommerce');
+        }
+        if (!$tracked) {
+            $about[] = __('No tracking.', 'sure-as-ship-for-woocommerce');
+        }
+        return implode(' ', $about);
+    }
+
+    /**
+     * The Book dialog's words for a rate's duty, as the Shopify app's dialog says them (hub
+     * shipments.php dutyNote): the duty and taxes inside the price, and apart from them the
+     * carrier's own customs entry charge. The duty is named as the checkout's duty line names
+     * it, so a parcel to the EU never reads as U.S. duty. The carrier's charge is named by the
+     * API's brokerage_label when it sends one (the invoice's words). A duty that could not be
+     * estimated is not in the price: booking estimates it again, and POST /shipments answers
+     * 409 PRICE_CHANGED, booking nothing, if the price has gone up. One that could not for want
+     * of an HS code would be refused again (HS_CODE_REQUIRED), so the words say what to add.
+     * '' when neither applies.
+     *
+     * @param array  $rate     One rate as POST /rates answers it
+     * @param string $currency The currency of its price
+     */
+    public static function duty_text(array $rate, string $currency): string {
+        $status = (string) ($rate['duty_status'] ?? '');
+        if ($status === 'unavailable' && ($rate['duty_unavailable_reason'] ?? '') === 'hs_code_required') {
+            return __('The duty couldn’t be estimated for this service, so it isn’t in this price. Add an HS code to each product that has none, then book.', 'sure-as-ship-for-woocommerce');
+        }
+        if ($status === 'unavailable') {
+            return __('The duty couldn’t be estimated for this service, so it isn’t in this price. Booking tries again, and asks you first if the price goes up.', 'sure-as-ship-for-woocommerce');
+        }
+        $duty_cents = (int) ($rate['duty_cents'] ?? 0);
+        if ($status !== 'included' || $duty_cents <= 0) {
+            return '';
+        }
+        $parts = SureAsShip_API::duty_breakdown($rate);
+        $brokerage_cents = $parts['brokerage_cents'] ?? 0;
+        $duty_text = $duty_cents > $brokerage_cents
+            /* translators: 1: an amount, 2: the duty's name. Example: "$33.65 US duties & taxes" */
+            ? sprintf(__('%1$s %2$s', 'sure-as-ship-for-woocommerce'), SureAsShip_API::format_money_text($duty_cents - $brokerage_cents, $currency), SureAsShip_Shipping_Method::duty_line_name($rate))
+            : '';
+        if ($brokerage_cents <= 0) {
+            /* translators: %s: an amount and its name. Example: "$33.65 US duties & taxes" */
+            return sprintf(__('Includes %s', 'sure-as-ship-for-woocommerce'), $duty_text);
+        }
+        $label = is_string($rate['brokerage_label'] ?? null) ? trim($rate['brokerage_label']) : '';
+        $brokerage_text = sprintf(
+            /* translators: 1: an amount, 2: the charge's name. Example: "$34.19 UPS customs brokerage" */
+            __('%1$s %2$s', 'sure-as-ship-for-woocommerce'),
+            SureAsShip_API::format_money_text($brokerage_cents, $currency),
+            $label !== '' ? $label : __('customs brokerage', 'sure-as-ship-for-woocommerce')
+        );
+        if ($duty_text === '') {
+            /* translators: %s: an amount and its name. Example: "$34.19 UPS customs brokerage" */
+            return sprintf(__('Includes %s', 'sure-as-ship-for-woocommerce'), $brokerage_text);
+        }
+        /* translators: 1 and 2: an amount and its name. Example: "Includes $33.65 US duties & taxes and $34.19 UPS customs brokerage" */
+        return sprintf(__('Includes %1$s and %2$s', 'sure-as-ship-for-woocommerce'), $duty_text, $brokerage_text);
     }
 
     /**
@@ -487,6 +629,35 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * Whether the customer's missing phone number is all that stops auto-book: no tracked
+     * service it offers can be booked, and one could be with the phone. Only on a parcel to
+     * another country, where carriers need it (the hub's RecipientPhonePolicy); a domestic
+     * order keeps the general sentence. The Shopify app asks the same (hub
+     * ShopifyOrderRates::onlyPhoneMissing, 2026-11-28, order #1063 to New York).
+     *
+     * @param array<int, array<string, mixed>> $rates The offered rates (offered_rates)
+     */
+    public static function only_phone_missing(array $rates, bool $has_phone, bool $across_border): bool {
+        return $across_border && !$has_phone
+            && self::cheapest_tracked_rate($rates, false) === null
+            && self::cheapest_tracked_rate($rates, true) !== null;
+    }
+
+    /**
+     * What auto-book says when only the customer's phone number is missing. The store's own
+     * phone is never put in its place (Jeff, 2026-11-28).
+     */
+    public static function no_phone_refusal(): string {
+        return __('This order has no customer phone number, and carriers need one to ship a parcel to another country. Add it to the order’s shipping address, then book the order with “Book with Sure As Ship” on the order screen.', 'sure-as-ship-for-woocommerce');
+    }
+
+    /** Whether the order ships to another country than the ship-from auto-book quotes from. */
+    private function ships_across_border(WC_Order $order): bool {
+        $to = strtoupper($order->get_shipping_country() !== '' ? $order->get_shipping_country() : $order->get_billing_country());
+        return $to !== '' && $to !== strtoupper((string) $this->build_from_address('')['country']);
+    }
+
+    /**
      * The Sure As Ship method whose settings checkout used for this order, so the order
      * screen quotes the same carriers and skips the same hidden services: the zone method
      * the shopper's rate came from, else the one in the zone that serves the shipping
@@ -548,7 +719,11 @@ class SureAsShip_Order_Handler {
             return $quote;
         }
 
-        $rate = self::cheapest_tracked_rate($this->offered_rates($order, $quote['rates']), self::recipient_phone($order) !== '');
+        $offered = $this->offered_rates($order, $quote['rates']);
+        $rate = self::cheapest_tracked_rate($offered, self::recipient_phone($order) !== '');
+        if ($rate === null && self::only_phone_missing($offered, self::recipient_phone($order) !== '', $this->ships_across_border($order))) {
+            return new WP_Error('recipient_phone_missing', self::no_phone_refusal(), ['status' => 422]);
+        }
         if ($rate === null) {
             return new WP_Error(
                 'no_tracked_service',
@@ -583,7 +758,8 @@ class SureAsShip_Order_Handler {
         }
 
         $books_choice = (bool) $this->get_order_rate_data($order);
-        if (!$books_choice && !(self::books_other_rates() && $this->is_other_rate_order($order))) {
+        if (!$books_choice && $this->own_rate_rule($order) !== SureAsShip_Shipping_Method::OWN_RATE_AUTO) {
+            // Only the fallback rate set to "Leave it for me to book" gets here (should_auto_book).
             $order->add_order_note(__('Sure As Ship auto-booking skipped: this order was placed at the fallback rate because Sure As Ship could not quote it. Use "Book with Sure As Ship" on the order screen to choose a service.', 'sure-as-ship-for-woocommerce'));
             return;
         }
@@ -629,12 +805,14 @@ class SureAsShip_Order_Handler {
 
         $order->delete_meta_data('_sureasship_auto_book_attempts');
         $order->save();
+        $insured_over = self::insurance_over_limit_note($result);
+        $said = $insured_over !== '' ? $insured_over : $result->get_error_message();
         $order->add_order_note(self::is_final_conflict($result) ? self::final_conflict_note($result) : sprintf(
             /* translators: %s: error message */
             __('Sure As Ship auto-booking failed: %s', 'sure-as-ship-for-woocommerce'),
-            $result->get_error_message()
+            $said
         ));
-        self::record_auto_book_failure($order, $result->get_error_message());
+        self::record_auto_book_failure($order, $said);
     }
 
     /**
@@ -648,6 +826,44 @@ class SureAsShip_Order_Handler {
         unset($failures[$order->get_id()]);
         $failures[$order->get_id()] = ['message' => $message, 'time' => time()];
         update_option(self::AUTO_BOOK_FAILURES_OPTION, array_slice($failures, -20, null, true), false);
+    }
+
+    /**
+     * Option holding orders cancelled while their label was still booked, shown as an admin
+     * notice until the label is voided or the order is no longer cancelled: order_id => time.
+     */
+    public const CANCELLED_LABELS_OPTION = 'sureasship_cancelled_labels';
+
+    /**
+     * An order cancelled after its label was booked (Relaxacare run-through, 2026-11-28: the
+     * label stayed booked with no sign). Said on the order and in a notice; nothing is voided,
+     * as the parcel may already be with the carrier (Jeff: note, warning and notice, no email).
+     */
+    public function note_cancelled(WC_Order $order): void {
+        $shipments = $this->get_shipments($order);
+        if ($shipments === []) {
+            return;
+        }
+        $tracking = implode(', ', array_filter(array_map(static fn($s) => (string) ($s['tracking_number'] ?? ''), $shipments)));
+        $order->add_order_note(sprintf(
+            /* translators: %s: the label's tracking number, or "no tracking number yet" */
+            __('This order was cancelled after Sure As Ship booked its shipping label (%s). The label is still active: nothing has been voided. If the parcel hasn’t been handed to the carrier, choose Void in the Sure As Ship box on this order to cancel the label. If it has already shipped, there is nothing to do here.', 'sure-as-ship-for-woocommerce'),
+            $tracking !== '' ? $tracking : __('no tracking number yet', 'sure-as-ship-for-woocommerce')
+        ));
+        $cancelled = get_option(self::CANCELLED_LABELS_OPTION, []);
+        $cancelled = is_array($cancelled) ? $cancelled : [];
+        unset($cancelled[$order->get_id()]);
+        $cancelled[$order->get_id()] = time();
+        update_option(self::CANCELLED_LABELS_OPTION, array_slice($cancelled, -20, null, true), false);
+    }
+
+    /** Drop an order from the cancelled-label notice (its label was voided). */
+    private static function clear_cancelled_label(WC_Order $order): void {
+        $cancelled = get_option(self::CANCELLED_LABELS_OPTION, []);
+        if (is_array($cancelled) && isset($cancelled[$order->get_id()])) {
+            unset($cancelled[$order->get_id()]);
+            update_option(self::CANCELLED_LABELS_OPTION, $cancelled, false);
+        }
     }
 
     /**
@@ -690,13 +906,16 @@ class SureAsShip_Order_Handler {
      *        the line the account books by default (its own Canada Post account, if any).
      * @return array|WP_Error
      */
-    public function book_with_service(WC_Order $order, string $courier_code, string $service_code, string $origin_id = '', string $service_name = '', ?int $expected_price_cents = null, string $rate_source = '') {
+    public function book_with_service(WC_Order $order, string $courier_code, string $service_code, string $origin_id = '', string $service_name = '', ?int $expected_price_cents = null, string $rate_source = '', ?bool $insure = null, ?bool $signature = null) {
         $rate_data = [
             'courier_code' => $courier_code,
             'courier_name' => $this->get_carrier_display_name($courier_code),
             'service_code' => $service_code,
             'service_name' => $service_name !== '' ? $service_name : $service_code,
             'rate_source' => SureAsShip_API::rate_source(['rate_source' => $rate_source]),
+            // The Book dialog's "For this shipment" boxes; null uses the store's settings.
+            'insure' => $insure,
+            'signature' => $signature,
         ];
         if ($expected_price_cents !== null) {
             $rate_data['expected_price_cents'] = $expected_price_cents;
@@ -713,6 +932,11 @@ class SureAsShip_Order_Handler {
     private function book_with_lock(WC_Order $order, array $rate_data, string $origin_id) {
         if (!empty($this->get_shipments($order))) {
             return new WP_Error('already_booked', __('Shipment already booked for this order.', 'sure-as-ship-for-woocommerce'));
+        }
+        // Cancelled, local pickup, or at a rate the merchant never ships with a carrier.
+        $refusal = $this->booking_refusal($order);
+        if ($refusal !== '') {
+            return new WP_Error('not_bookable', $refusal, ['status' => 422]);
         }
 
         if (!$this->acquire_lock($order)) {
@@ -767,14 +991,51 @@ class SureAsShip_Order_Handler {
      * Global accessorial options (signature/Saturday/hold) sent with every booking
      * and re-quote, so the quote matches the charge.
      */
-    private function build_accessorial_options(): array {
+    private function build_accessorial_options(?bool $signature = null): array {
         $s = get_option('woocommerce_sureasship_settings', []);
         $options = [
-            'signature_required' => (($s['accessorial_signature'] ?? 'no') === 'yes'),
+            // The Book dialog's "Signature required" box, else the store's setting.
+            'signature_required' => $signature ?? $this->signature_by_default(),
         ];
         if (($s['accessorial_saturday'] ?? 'no') === 'yes') { $options['saturday_delivery'] = true; }
         if (($s['accessorial_hold'] ?? 'no') === 'yes')     { $options['hold_for_pickup'] = true; }
         return $options;
+    }
+
+    /** The store's "Require signature on delivery for every shipment". */
+    private function signature_by_default(): bool {
+        $s = get_option('woocommerce_sureasship_settings', []);
+        return is_array($s) && ($s['accessorial_signature'] ?? 'no') === 'yes';
+    }
+
+    /**
+     * What the Book dialog's "For this shipment" shows: "Insure for $X" (the order's value,
+     * in the store's currency) ticked when this quote insured it, "Signature required" as
+     * asked, and each carrier left out for the value in Sure As Ship's words
+     * (insurance_refusals), followed by what to do. No insurance box when the order's value
+     * can't be insured (nothing of value, or not in CAD or USD).
+     *
+     * @return array{insure_offered: bool, insure_checked: bool, insure_text: string, signature_checked: bool, refusals: list<string>}
+     */
+    private function for_this_shipment(array $lines, ?float $to_base, bool $insured, bool $signature, array $response): array {
+        $value = SureAsShip_API::insured_value($lines, $to_base, true);
+        $refusals = [];
+        foreach ((array) ($response['insurance_refusals'] ?? []) as $refusal) {
+            $message = is_array($refusal) ? trim((string) ($refusal['message'] ?? '')) : '';
+            if ($insured && $message !== '') {
+                $refusals[] = $message . ' ' . __('Book it without insurance, or choose another carrier.', 'sure-as-ship-for-woocommerce');
+            }
+        }
+        return [
+            'insure_offered' => $value !== null,
+            'insure_checked' => $insured,
+            'insure_text' => $value !== null
+                /* translators: %s: the order's value, e.g. "$3,499.99" */
+                ? sprintf(__('Insure for %s', 'sure-as-ship-for-woocommerce'), SureAsShip_API::format_money_text($value['total_cents'], $value['currency']))
+                : '',
+            'signature_checked' => $signature,
+            'refusals' => $refusals,
+        ];
     }
 
     /**
@@ -1045,6 +1306,11 @@ class SureAsShip_Order_Handler {
 
         $field = self::error_field($error);
         $code = is_string($response['code'] ?? null) ? $response['code'] : '';
+        // Insured for more than the carrier covers (hub 2026-11-29): its sentence says the limit,
+        // the value and what to do, and nothing was booked or charged. Shown as is.
+        if ($code === self::INSURANCE_OVER_LIMIT) {
+            return $raw;
+        }
 
         $text = (string) preg_replace('/^Invalid request:\s*/', '', $raw);
         $text = (string) preg_replace_callback(
@@ -1110,6 +1376,7 @@ class SureAsShip_Order_Handler {
         $to = $this->build_to_address($order);
 
         $carrier = (string) ($rate_data['courier_code'] ?? 'canadapost');
+        $insurance = $this->api->insurance_request($this->build_order_item_list($order), SureAsShip_API::order_to_base_factor($order), $rate_data['insure'] ?? null);
 
         $shipment_data = [
             // E-Commerce API create() contract: 'carrier' + 'service' (the customer's
@@ -1118,15 +1385,17 @@ class SureAsShip_Order_Handler {
             'service' => $rate_data['service_code'] ?? '',
             'from' => $from,
             'to' => $to,
-            'items' => $this->api->build_items($this->build_order_item_list($order)),
+            'items' => $insurance['items'],
             'packing' => $this->api->build_packing_config(),
             // Global shipping options come from plugin settings and apply to every
             // booking; a carrier pickup only to a ticked carrier's. Residential is
-            // classified by the API from the delivery address, so it is not sent here.
-            'options' => $this->build_accessorial_options(),
+            // classified by the API from the delivery address, so it is not sent here. The
+            // Book dialog's "For this shipment" boxes, when it sent them, replace insurance
+            // and signature for this booking.
+            'options' => $this->build_accessorial_options($rate_data['signature'] ?? null) + $insurance['options'],
             'pickup' => $this->build_pickup_request($from, $order, $carrier),
             'reference' => $this->order_reference($order),
-        ];
+        ] + $insurance['fields'];
         // Whose account the chosen line is on ('SAS' ours, 'BYOC' the merchant's own): the
         // API prices, charges and books that one. None (an order placed before 2.0.20, or an
         // older API) books the account's default line, as before.
@@ -1624,6 +1893,7 @@ class SureAsShip_Order_Handler {
             }
 
             if (empty($remaining)) {
+                self::clear_cancelled_label($order);
                 foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_tax_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META, self::TEST_KEY_META] as $key) {
                     $order->delete_meta_data($key);
                 }
@@ -1783,10 +2053,14 @@ class SureAsShip_Order_Handler {
      *
      * @return array|WP_Error
      */
-    public function get_quote_for_order(WC_Order $order, string $origin_id = '') {
+    public function get_quote_for_order(WC_Order $order, string $origin_id = '', ?bool $insure = null, ?bool $signature = null) {
         // Raw items + packing config — the server packs (same code as checkout + the
-        // booking), so this re-quote matches both.
-        $items = $this->api->build_items($this->build_order_item_list($order));
+        // booking), so this re-quote matches both. Insured as the Book dialog's box says, else
+        // as the store chose (SureAsShip_API::insurance_request), as the booking will be.
+        $lines = $this->build_order_item_list($order);
+        $to_base = SureAsShip_API::order_to_base_factor($order);
+        $insurance = $this->api->insurance_request($lines, $to_base, $insure);
+        $items = $insurance['items'];
 
         if (empty($items)) {
             return new WP_Error('no_packages', __('No shippable items in order.', 'sure-as-ship-for-woocommerce'));
@@ -1815,10 +2089,10 @@ class SureAsShip_Order_Handler {
             ] + SureAsShip_API::street_fields($to),
             'items' => $items,
             'packing' => $this->api->build_packing_config(),
-            'options' => $this->build_accessorial_options(),
+            'options' => $this->build_accessorial_options($signature) + $insurance['options'],
             // Both lines when the account has its own Canada Post account (as at checkout).
             'rate_sources' => true,
-        ];
+        ] + $insurance['fields'];
 
         // Same carriers as checkout: the dialog offered services from carriers the
         // merchant had switched off (2026-09-13 QA). A zone can choose its own, so they
@@ -1842,7 +2116,13 @@ class SureAsShip_Order_Handler {
         $response = $this->api->request('POST', '/rates', $request_data);
 
         if (is_wp_error($response)) {
-            return $response;
+            // A refusal Sure As Ship wrote for the merchant is shown as it is, as the Shopify app's
+            // dialog shows it, without "Sure As Ship API error (422):" in front.
+            $data = $response->get_error_data();
+            $said = is_array($data) && is_string($data['message'] ?? null) ? trim($data['message']) : '';
+            return $said !== '' && in_array((int) ($data['status'] ?? 0), [402, 403, 422], true)
+                ? new WP_Error($response->get_error_code(), $said, $data)
+                : $response;
         }
 
         $rates = is_array($response['rates'] ?? null) ? $response['rates'] : [];
@@ -1888,7 +2168,14 @@ class SureAsShip_Order_Handler {
                 'price_cents' => $price_cents,
                 'tracked' => ($rate['tracked'] ?? true) !== false,
                 'recipient_phone_required' => !empty($rate['recipient_phone_required']),
+                // Said beside the service, in the Shopify app's Book dialog words (hub
+                // ShopifyOrderRates::NEEDS_PHONE_REASON): booking it would be refused.
+                'phone_text' => !empty($rate['recipient_phone_required']) && self::recipient_phone($order) === ''
+                    ? __('Needs the customer’s phone number, and this order has none.', 'sure-as-ship-for-woocommerce')
+                    : '',
                 'duty_status' => (string) ($rate['duty_status'] ?? ''),
+                // What duty is inside the price, or that none could be estimated.
+                'duty_text' => self::duty_text((array) $rate, $currency),
                 'transit_days' => isset($rate['transit_days']) && is_numeric($rate['transit_days']) ? (int) $rate['transit_days'] : null,
             ];
         }
@@ -1910,8 +2197,14 @@ class SureAsShip_Order_Handler {
         }
 
         $chosen = $this->get_order_rate_data($order);
-        $selected = $chosen ? self::customer_choice($formatted_rates, $chosen) : null;
-        $selected = $selected ?? self::cheapest_tracked_rate($this->offered_rates($order, $formatted_rates), self::recipient_phone($order) !== '');
+        $picked = $chosen ? self::customer_choice($formatted_rates, $chosen) : null;
+        $cheapest = self::cheapest_tracked_rate($this->offered_rates($order, $formatted_rates), self::recipient_phone($order) !== '');
+        $selected = $picked ?? $cheapest;
+        // What sets a service apart, in the Shopify app's Book dialog words.
+        foreach ($formatted_rates as &$rate) {
+            $rate['about_text'] = self::about_text($rate['key'] === ($picked['key'] ?? null), $rate['key'] === ($cheapest['key'] ?? null), $rate['tracked']);
+        }
+        unset($rate);
 
         $total_weight = 0.0;
         foreach ($items as $pkg) {
@@ -1934,6 +2227,9 @@ class SureAsShip_Order_Handler {
             'packing_warnings' => array_merge($guessed_lines, SureAsShip_Box_Check::unboxed_lines($response['packages'] ?? [])),
             // The parcels as they would be booked, one line each: the box, its size and weight.
             'parcels' => SureAsShip_Box_Check::parcel_lines($response['packages'] ?? []),
+            // "For this shipment": the two boxes, as this quote was asked (the store's settings
+            // until the merchant changes them), and why a carrier is left out for the value.
+            'for_this_shipment' => $this->for_this_shipment($lines, $to_base, $insurance['insured'] !== null, $signature ?? $this->signature_by_default(), $response),
             'package_summary' => sprintf(
                 /* translators: 1: number of items, 2: total weight in pounds */
                 _n('%1$d item, %2$.2f lb', '%1$d items, %2$.2f lb', count($items), 'sure-as-ship-for-woocommerce'),
@@ -2120,7 +2416,7 @@ class SureAsShip_Order_Handler {
      * is shown as-is, since the return does exist, and so is a shipment booked with the
      * other kind of key (ENVIRONMENT_MISMATCH), whose sentence says which key to use.
      */
-    private static function describe_return_error(WP_Error $error): WP_Error {
+    private static function describe_return_error(WP_Error $error, ?string $format = null): WP_Error {
         $data = $error->get_error_data();
         $said = is_array($data) && is_string($data['message'] ?? null) ? $data['message'] : '';
         $status = (int) (is_array($data) ? ($data['status'] ?? 0) : 0);
@@ -2131,7 +2427,89 @@ class SureAsShip_Order_Handler {
             return new WP_Error('return_failed', $said, $data);
         }
         /* translators: %s: the reason Sure As Ship gave */
-        return new WP_Error('return_failed', sprintf(__('Sure As Ship could not create this return. %s', 'sure-as-ship-for-woocommerce'), self::as_sentence($said)), $data);
+        $format = $format ?? __('Sure As Ship could not create this return. %s', 'sure-as-ship-for-woocommerce');
+        return new WP_Error('return_failed', sprintf($format, self::as_sentence($said)), $data);
+    }
+
+    /** The order's returns, as stored by store_return(). @return array<int, array<string, mixed>> */
+    public function get_returns(WC_Order $order): array {
+        $returns = $order->get_meta('_sureasship_returns');
+        return is_array($returns) ? array_values(array_filter($returns, 'is_array')) : [];
+    }
+
+    /**
+     * Void a return (the Shopify app's "Cancel this return"): its label or QR code stops
+     * working, and Sure As Ship says what money comes back. One voided elsewhere since (on
+     * the website) is marked voided here too.
+     *
+     * @return array{message: string, carrier_unconfirmed: bool}|WP_Error
+     */
+    public function void_return(WC_Order $order, string $return_id) {
+        $known = array_filter($this->get_returns($order), static fn($r) => (string) ($r['return_id'] ?? '') === $return_id);
+        if ($return_id === '' || $known === []) {
+            return new WP_Error('return_not_found', __('Return not found for this order.', 'sure-as-ship-for-woocommerce'));
+        }
+        $rma = trim((string) (reset($known)['rma_number'] ?? '')) ?: $return_id;
+        if (!$this->acquire_lock($order)) {
+            return new WP_Error('void_in_progress', __('Another request is already changing this shipment. Reload the page.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        try {
+            $response = $this->api->void_return($return_id);
+            if (is_wp_error($response)) {
+                $data = $response->get_error_data();
+                if (is_array($data) && ($data['code'] ?? '') === 'INVALID_STATUS' && $this->return_is_voided($return_id)) {
+                    $this->mark_return_voided($order, $return_id);
+                    /* translators: %s: the return's RMA number */
+                    return ['message' => sprintf(__('Return %s was already voided.', 'sure-as-ship-for-woocommerce'), $rma), 'carrier_unconfirmed' => false];
+                }
+                return self::describe_return_error(
+                    $response,
+                    /* translators: %s: the reason Sure As Ship gave */
+                    __('Sure As Ship could not void this return. %s', 'sure-as-ship-for-woocommerce')
+                );
+            }
+
+            $this->mark_return_voided($order, $return_id);
+            $credit = array_fill_keys(self::VOID_CREDIT_FIELDS, 0);
+            foreach (self::VOID_CREDIT_FIELDS as $field) {
+                $credit[$field] = max(0, (int) ($response[$field] ?? 0));
+            }
+            $credit_sentence = self::credit_sentence($credit, strtoupper((string) ($response['currency'] ?? '')));
+            // The carrier has not confirmed: the label may still be live, said in the API's words.
+            $unconfirmed = self::void_unconfirmed($response);
+            $warning = $unconfirmed
+                ? (trim((string) ($response['message'] ?? '')) ?: __("Cancelled in Sure As Ship, but the carrier hasn't confirmed the cancellation, so the label may still be live. Don't use it.", 'sure-as-ship-for-woocommerce'))
+                : '';
+            /* translators: %s: the return's RMA number */
+            $message = sprintf(__('Return %s voided via Sure As Ship.', 'sure-as-ship-for-woocommerce'), $rma) . $credit_sentence;
+            $order->add_order_note($message);
+            if ($warning !== '') {
+                $order->add_order_note($warning);
+            }
+            return ['message' => $warning !== '' ? $warning . $credit_sentence : $message, 'carrier_unconfirmed' => $unconfirmed];
+        } finally {
+            $this->release_lock($order);
+        }
+    }
+
+    /** Whether Sure As Ship already has a return as voided. */
+    private function return_is_voided(string $return_id): bool {
+        $response = $this->api->get_return($return_id);
+        $return = !is_wp_error($response) && is_array($response['return'] ?? null) ? $response['return'] : [];
+        return ($return['status'] ?? '') === 'voided';
+    }
+
+    private function mark_return_voided(WC_Order $order, string $return_id): void {
+        $returns = $this->get_returns($order);
+        foreach ($returns as &$return) {
+            if ((string) ($return['return_id'] ?? '') === $return_id) {
+                $return['status'] = 'voided';
+            }
+        }
+        unset($return);
+        $order->update_meta_data('_sureasship_returns', $returns);
+        $order->save();
     }
 
     /**

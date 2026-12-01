@@ -169,6 +169,7 @@ final class SureAsShip_WooCommerce {
     private function load_dependencies() {
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-box-packer.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-api.php';
+        require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-item-facts.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-shipping-method.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-order-handler.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-catalog-export.php';
@@ -398,6 +399,33 @@ final class SureAsShip_WooCommerce {
                 'testing' => __('Testing...', 'sure-as-ship-for-woocommerce'),
                 'test_connection' => __('Test Connection', 'sure-as-ship-for-woocommerce'),
                 'book_shipment' => __('Book Shipment', 'sure-as-ship-for-woocommerce'),
+                'prices_updated' => __('Prices updated.', 'sure-as-ship-for-woocommerce'),
+                /* translators: 1: carrier and service, 2: its price */
+                'selected_price' => __('%1$s is %2$s.', 'sure-as-ship-for-woocommerce'),
+                'nothing_booked' => __('Nothing was booked: check the price, then choose Book Shipment.', 'sure-as-ship-for-woocommerce'),
+                /* translators: %s: carrier and service */
+                'service_gone' => __('%s is no longer offered for this order. Choose a service.', 'sure-as-ship-for-woocommerce'),
+                'get_prices' => __('Get prices', 'sure-as-ship-for-woocommerce'),
+                'update_prices' => __('Update prices', 'sure-as-ship-for-woocommerce'),
+                /* translators: 1: which parcel was removed, 2: how many are left */
+                'parcel_removed_one' => __('Parcel %1$d removed. %2$d parcel.', 'sure-as-ship-for-woocommerce'),
+                /* translators: 1: which parcel was removed, 2: how many are left */
+                'parcel_removed' => __('Parcel %1$d removed. %2$d parcels.', 'sure-as-ship-for-woocommerce'),
+                /* translators: %d: services */
+                'services_one' => __('%d service can be booked.', 'sure-as-ship-for-woocommerce'),
+                /* translators: %d: services */
+                'services' => __('%d services can be booked.', 'sure-as-ship-for-woocommerce'),
+                /* translators: %d: which parcel */
+                'parcel_number' => __('Parcel %d', 'sure-as-ship-for-woocommerce'),
+                /* translators: %d: which parcel */
+                'remove_parcel' => __('Remove parcel %d', 'sure-as-ship-for-woocommerce'),
+                'parcel_fields' => [
+                    ['name' => 'weight', 'label' => SureAsShip_Item_Facts::weight_label()],
+                    ['name' => 'length', 'label' => SureAsShip_Item_Facts::side_label('length')],
+                    ['name' => 'width', 'label' => SureAsShip_Item_Facts::side_label('width')],
+                    ['name' => 'height', 'label' => SureAsShip_Item_Facts::side_label('height')],
+                ],
+                'max_parcels' => SureAsShip_Item_Facts::MAX_PARCELS,
                 'book_with_sas' => __('Book with Sure As Ship', 'sure-as-ship-for-woocommerce'),
                 'void_shipment' => __('Void Shipment', 'sure-as-ship-for-woocommerce'),
                 'voiding_return' => __('Voiding return...', 'sure-as-ship-for-woocommerce'),
@@ -760,7 +788,7 @@ final class SureAsShip_WooCommerce {
                 esc_url($order->get_edit_order_url()),
                 /* translators: %s: order number */
                 esc_html(sprintf(__('Order #%s', 'sure-as-ship-for-woocommerce'), $order->get_order_number())),
-                esc_html((string) ($failure['message'] ?? ''))
+                esc_html($handler->current_failure_message($order, $failure))
             );
         }
 
@@ -1556,15 +1584,11 @@ final class SureAsShip_WooCommerce {
         // Amounts here are what the Sure As Ship account pays, in its billing currency.
         $account_currency = (string) $order->get_meta('_sureasship_charged_currency') ?: strtoupper((string) ($rate_data['currency'] ?? ''));
 
-        // Check if order needs shipping at all
-        $needs_shipping = false;
-        foreach ($order->get_items() as $item) {
-            $product = $item instanceof WC_Order_Item_Product ? $item->get_product() : null;
-            if ($product && $product->needs_shipping()) {
-                $needs_shipping = true;
-                break;
-            }
-        }
+        // Whether the order has anything to ship: a product that ships, or one deleted since the
+        // order was placed (which no longer says). As booked, refunded lines left out.
+        $needs_shipping = $handler->ships_anything($order);
+        // A product with no weight or size: the one-click button opens the dialog, which asks.
+        $facts_missing = !$is_booked && $needs_shipping && $handler->guessed_products($order) !== [];
 
         // Where each shipment is, as the server says (display_status), one per shipment.
         $tracking_views = $is_booked && $this->api->is_configured()
@@ -1765,7 +1789,10 @@ final class SureAsShip_WooCommerce {
                     <?php $this->render_origin_selector(); ?>
                     <?php $this->render_export_declaration_field($order); ?>
 
-                    <button type="button" class="button button-primary sureasship-book-shipment" data-order-id="<?php echo esc_attr((string) $order_id); ?>">
+                    <?php if ($facts_missing): ?>
+                        <p class="sureasship-info"><?php esc_html_e('A product in this order has no weight or size. Book Shipment asks for it first.', 'sure-as-ship-for-woocommerce'); ?></p>
+                    <?php endif; ?>
+                    <button type="button" class="button button-primary <?php echo $facts_missing ? 'sureasship-get-quote' : 'sureasship-book-shipment'; ?>" data-order-id="<?php echo esc_attr((string) $order_id); ?>">
                         <?php esc_html_e('Book Shipment', 'sure-as-ship-for-woocommerce'); ?>
                     </button>
                     <button type="button" class="button-link sureasship-get-quote" data-order-id="<?php echo esc_attr((string) $order_id); ?>">
@@ -1806,6 +1833,9 @@ final class SureAsShip_WooCommerce {
                     <button type="button" class="sureasship-modal-close" aria-label="<?php esc_attr_e('Close', 'sure-as-ship-for-woocommerce'); ?>">&times;</button>
                 </div>
                 <div class="sureasship-modal-body">
+                    <?php // Outside what is hidden while prices load, so a screen reader hears both. ?>
+                    <p class="sureasship-dialog-status" role="status" aria-live="polite"></p>
+                    <div class="sureasship-dialog-error" role="alert"></div>
                     <div class="sureasship-loading-state" role="status">
                         <span class="sureasship-spinner" aria-hidden="true"></span>
                         <p><?php esc_html_e('Getting shipping rates...', 'sure-as-ship-for-woocommerce'); ?></p>
@@ -1821,6 +1851,24 @@ final class SureAsShip_WooCommerce {
                             </div>
                             <div id="sureasship-packing-warnings" class="sureasship-packing-warnings notice notice-warning inline sureasship-hidden"></div>
                         </div>
+                        <?php // What each parcel is: the products' own weights and sizes, with the missing ones asked for, or the parcels as packed, typed. Drawn by the script (2026-11-30). ?>
+                        <fieldset class="sureasship-ships-as">
+                            <legend><?php esc_html_e('How this order ships', 'sure-as-ship-for-woocommerce'); ?></legend>
+                            <label><input type="radio" name="sureasship_ships_as" value="products" checked> <?php esc_html_e('Use each product’s weight and size', 'sure-as-ship-for-woocommerce'); ?></label><br>
+                            <label><input type="radio" name="sureasship_ships_as" value="parcels"> <?php esc_html_e('Enter the parcels I packed', 'sure-as-ship-for-woocommerce'); ?></label>
+                            <div class="sureasship-facts sureasship-hidden">
+                                <p class="description" id="sureasship-facts-help"><?php esc_html_e('Enter the weight and size of one of each item, packed to ship.', 'sure-as-ship-for-woocommerce'); ?></p>
+                                <div class="sureasship-facts-list"></div>
+                                <label class="sureasship-save-facts-label"><input type="checkbox" class="sureasship-save-facts" checked> <?php esc_html_e('When I book, save these with the products for next time (shoppers see a product’s weight and size on its page)', 'sure-as-ship-for-woocommerce'); ?></label>
+                            </div>
+                            <div class="sureasship-typed-parcels sureasship-hidden">
+                                <p class="description"><?php esc_html_e('Enter the weight and size of each parcel, packed to ship. Together they hold the whole order. They are used for this order only.', 'sure-as-ship-for-woocommerce'); ?></p>
+                                <div class="sureasship-typed-parcels-list"></div>
+                                <button type="button" class="button sureasship-add-parcel"><?php esc_html_e('Add a parcel', 'sure-as-ship-for-woocommerce'); ?></button>
+                            </div>
+                            <button type="button" class="button sureasship-update-prices sureasship-hidden"><?php esc_html_e('Get prices', 'sure-as-ship-for-woocommerce'); ?></button>
+                        </fieldset>
+
                         <fieldset class="sureasship-for-shipment sureasship-hidden">
                             <legend><?php esc_html_e('For this shipment', 'sure-as-ship-for-woocommerce'); ?></legend>
                             <label class="sureasship-insure-label"><input type="checkbox" class="sureasship-insure"> <span class="sureasship-insure-text"></span></label><br>
@@ -2034,6 +2082,31 @@ final class SureAsShip_WooCommerce {
     }
 
     /**
+     * What the Book dialog typed (weights and sizes, or parcels), checked against the order;
+     * answers the request itself when one is wrong, saying which, so the dialog shows it there.
+     *
+     * @return array{facts: array<string, array<string, float>>, parcels: list<array{weight: float, length: float, width: float, height: float}>}
+     */
+    private function posted_entered_or_die(SureAsShip_Order_Handler $handler, WC_Order $order): array {
+        // JSON, read and checked field by field in SureAsShip_Item_Facts: only numbers come of it.
+        // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce checked in ajax_order_or_die().
+        $facts = isset($_POST['item_facts']) && is_string($_POST['item_facts']) ? wp_unslash($_POST['item_facts']) : '';
+        $parcels = isset($_POST['parcels']) && is_string($_POST['parcels']) ? wp_unslash($_POST['parcels']) : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $entered = $handler->read_entered($order, $facts, $parcels);
+        if (is_wp_error($entered)) {
+            $data = (array) $entered->get_error_data();
+            wp_send_json_error([
+                'message' => $entered->get_error_message(),
+                'code' => $entered->get_error_code(),
+                'item' => (string) ($data['item'] ?? ''),
+                'field' => (string) ($data['field'] ?? ''),
+            ]);
+        }
+        return $entered;
+    }
+
+    /**
      * Store the export declaration number sent with a booking request, when the
      * order screen showed the field (an absent key leaves the saved number alone).
      */
@@ -2192,11 +2265,17 @@ final class SureAsShip_WooCommerce {
             wp_send_json_error(['message' => __('Shipment already booked for this order.', 'sure-as-ship-for-woocommerce')]);
         }
 
+        $entered = $this->posted_entered_or_die($handler, $order);
         // "For this shipment": insurance and signature as the dialog's boxes say, once changed.
-        $result = $handler->get_quote_for_order($order, $this->post_text('origin_id'), $this->post_flag('insure'), $this->post_flag('signature'));
+        $result = $handler->get_quote_for_order($order, $this->post_text('origin_id'), $this->post_flag('insure'), $this->post_flag('signature'), $entered);
 
         if (is_wp_error($result)) {
-            wp_send_json_error(['message' => $result->get_error_message()]);
+            wp_send_json_error([
+                'message' => $result->get_error_message(),
+                'code' => $result->get_error_code(),
+                // Sure As Ship names a typed parcel it refuses: parcels.N.length_in and so on.
+                'field' => SureAsShip_Order_Handler::error_field($result),
+            ]);
         }
 
         wp_send_json_success($result);
@@ -2221,15 +2300,18 @@ final class SureAsShip_WooCommerce {
         $expected = $this->post_text('expected_price_cents');
         $expected_price_cents = ctype_digit($expected) ? (int) $expected : null;
         // Whose account the chosen line is on ('SAS' or 'BYOC'); anything else is sent as none.
-        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents, $this->post_text('rate_source'), $this->post_flag('insure'), $this->post_flag('signature'));
+        $entered = $this->posted_entered_or_die($handler, $order);
+        $result = $handler->book_with_service($order, $courier_code, $service_code, $this->post_text('origin_id'), $this->post_text('service_name'), $expected_price_cents, $this->post_text('rate_source'), $this->post_flag('insure'), $this->post_flag('signature'), $entered, $this->post_flag('save_facts') === true, $this->post_text('packed_key'));
 
         if (is_wp_error($result)) {
             $this->note_manual_booking_failure($order, $result);
             wp_send_json_error([
                 'message' => $result->get_error_message(),
                 'field' => SureAsShip_Order_Handler::error_field($result),
-                // The dialog reloads its prices so Book takes the new one.
-                'code' => SureAsShip_Order_Handler::is_price_changed($result) ? 'PRICE_CHANGED' : '',
+                // The dialog reloads its prices so Book takes the new one, and what it asks for
+                // when a weight or size went missing after it opened.
+                'code' => SureAsShip_Order_Handler::is_price_changed($result) ? 'PRICE_CHANGED'
+                    : (in_array($result->get_error_code(), ['product_details_missing', 'facts_changed'], true) ? (string) $result->get_error_code() : ''),
             ]);
         }
 

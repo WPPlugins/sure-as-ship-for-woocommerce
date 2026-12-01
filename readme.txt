@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 2.0.30
+Stable tag: 2.0.31
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,6 +21,7 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 * Markup percentage and flat handling fee
 * Book the service the customer picked with one click, or automatically in the background when an order reaches Processing or Completed
 * Book orders placed with any other shipping method from the order screen
+* Enter a product's missing weight and size, or the parcels you packed, as you book, so a label is never bought for a guessed parcel
 * Download labels; Canada Post QR codes for printing at a post office
 * Return labels and Canada Post return QR codes
 * Tracking number added to the order, the customer's order page and their emails
@@ -41,9 +42,9 @@ Sure As Ship for WooCommerce connects your store to [Sure As Ship](https://surea
 This plugin needs the Sure As Ship API (https://sureasship.com/api/ecommerce/v1), operated by Sure As Ship, to work. Nothing is sent until you save an API key, and nothing is sent that is not needed for the action below.
 
 * **At checkout and on the cart page**, to show rates: the ship-from postal code, province and country; the destination street address (once the shopper has entered it), postal code, city, province, country and company name; the weight, dimensions and WooCommerce product ID of each item in the cart; and your rate settings (carriers, packing method and boxes, delivery options). For a destination outside the ship-from country, each cart item's name, price, quantity, weight, HS code, country of manufacture, SKU and product page link is also sent, with its manufacturer part number, barcode and U.S. customs answers when you have entered them, so prepaid US and EU duties can be estimated. The street lets carriers such as UPS tell a business address from a home and price it the way they will bill it. No customer name, email or phone number is sent to get rates.
-* **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights, dimensions and WooCommerce product IDs; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code, country of manufacture, SKU and product page link, with its manufacturer part number, barcode and U.S. customs answers when you have entered them.
+* **When a shipment is booked** (by you, or automatically if you turn that on): the ship-from address, phone and store admin email; the customer's name, company, shipping address, phone and email, which the carrier needs for the label; item weights, dimensions and WooCommerce product IDs, and the parcels you enter, if you enter them; your order ID as a reference; and, for cross-border shipments, each item's name, value, quantity, weight, HS code, country of manufacture, SKU and product page link, with its manufacturer part number, barcode and U.S. customs answers when you have entered them.
 * **When products are checked against your boxes** (when you choose "Check products against my boxes", after you save a change to your boxes or packing settings, and when you save a product while "Pack into my boxes" is chosen): each product's WooCommerce ID, weight and dimensions, and your ticked boxes, so Sure As Ship can say which products fit none of them.
-* **When you choose "Send all products to Sure As Ship"**: each product's WooCommerce ID, name, SKU and customs answers (HS code, country of manufacture, CUSMA, steel and aluminum, the U.S. agency categories, part number, barcode and product page link).
+* **When you choose "Send all products to Sure As Ship"**: each product's WooCommerce ID, name, SKU and customs answers (HS code, country of manufacture, CUSMA, steel and aluminum, the U.S. agency categories, part number, barcode and product page link), weight, dimensions and own boxes. Once you have used it, a product whose weight or size you save from the Book dialog is sent again by itself.
 * **When you test the connection, save settings, or open an order**: your API key, to read your account's name, billing status and allowed ship-from countries, and the order's labels, customs documents, and each shipment's status and carrier scans.
 * **When you create a return, void a shipment, download a label or click Refresh tracking**: the Sure As Ship shipment or return ID. Refresh tracking asks Sure As Ship to check with the carrier now.
 
@@ -103,7 +104,7 @@ If you enable the fallback, customers see the flat rate you set. The same applie
 
 = What if a product has no dimensions or weight? =
 
-A product with no weight shows no Sure As Ship rate at checkout, only your fallback rate if it is on, unless you choose to quote it at the Default Weight (0.5 lb) under "When a product in the cart has no weight". A store set up before 2.0.30 keeps quoting it at the Default Weight. A product with no dimensions is packed at the Default Dimensions (12x8x6 in). Automatic booking books neither, so add real weights and dimensions to your products for accurate rates.
+A product with no weight shows no Sure As Ship rate at checkout, only your fallback rate if it is on, unless you choose to quote it at the Default Weight (0.5 lb) under "When a product in the cart has no weight". A store set up before 2.0.30 keeps quoting it at the Default Weight. A product with no dimensions is quoted at the Default Dimensions (12x8x6 in), unless you choose to show no Sure As Ship rate under "When a product in the cart has no size". Nothing is booked at either default: automatic booking skips the order, and the Book dialog asks for what is missing or takes the parcels you packed. Add real weights and dimensions to your products for accurate rates.
 
 = Can I ship orders that used flat rate or free shipping? =
 
@@ -137,6 +138,21 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.31 =
+* New: The Book dialog asks for the weight and size of any product that has none, in your store's units, and shows prices only once they are known. Nothing is booked at the Default Weight or Default Dimensions any more. Leave the box ticked and what you enter is saved on the product when you book, only where it was blank, for people who may edit products
+* New: "Enter the parcels I packed" in the Book dialog prices and books the parcels you type, box and packing included, for that order only. It warns when a parcel is smaller or lighter than the products in it. More than one typed parcel can't be insured
+* New: An order too large or heavy as packed no longer stops in the Book dialog: enter the parcels you packed
+* New: If a product's weight or size changes after the Book dialog shows prices, nothing is booked until it shows the new ones
+* New: "When a product in the cart has no size": keep quoting it at the Default Dimensions, as before, or show no Sure As Ship rate, only the fallback rate if it's on
+* New: A store that books by hand is also told how many products have no weight or no size, not only a store with automatic booking on
+* New: Once you have used Send all products, a product filled in from the Book dialog is sent to Sure As Ship again by itself
+* Fix: The one-click Book Shipment button opens the Book dialog for an order with a product that has no weight or size. It used to book a guess with nothing said
+* Fix: An order line whose product was deleted is asked for in the Book dialog, and automatic booking leaves the order for you. It used to be left out of the shipment with nothing said
+* Fix: The "could not book these orders automatically" notice no longer says a weight or size is missing once the product has it
+* Fix: The Book dialog's summary weighs a product that ships in its own boxes by its boxes
+* Fix: On a shipment to another country, a product with no weight is no longer declared at half a pound. Sure As Ship works out its share of the parcel's weight
+* The packing help says how a tall or heavy stack ships, and the settings say a default can price a parcel too high as well as too low
 
 = 2.0.30 =
 * New: Your Own Shipping Rates replaces "Orders at Your Own Rates". For each of your own rates, the fallback rate and any other rate, choose "Book it automatically with the cheapest tracked service", "Leave it for me to book" or "Don't ship these with a carrier", for deliveries you make yourself. A store with the old box on gets "Book it automatically" for every rate, and one with it off gets "Leave it for me to book", so nothing changes until you choose
@@ -365,6 +381,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.31 =
+Nothing is booked on a guessed parcel: the Book dialog asks for a product's missing weight and size, or takes the parcels you packed.
 
 = 2.0.30 =
 Choose what happens to orders at each of your own shipping rates. Local pickup and cancelled orders are never booked. The fallback rate shows when no carrier takes the cart.

@@ -812,7 +812,26 @@ class SureAsShip_Order_Handler {
             __('Sure As Ship auto-booking failed: %s', 'sure-as-ship-for-woocommerce'),
             $said
         ));
-        self::record_auto_book_failure($order, $said);
+        self::record_auto_book_failure($order, $said, (string) $result->get_error_code());
+    }
+
+    /**
+     * What the notice says now about an auto-booking that gave up. One refused for a missing
+     * weight or size is read again, since the products may have been filled in: what is still
+     * missing, or that nothing is and the order can be booked. It stays listed until it is
+     * booked, as nothing else on the store says it is waiting.
+     *
+     * @param array<string,mixed> $failure
+     */
+    public function current_failure_message(WC_Order $order, array $failure): string {
+        $message = (string) ($failure['message'] ?? '');
+        if (($failure['code'] ?? '') !== 'product_details_missing') {
+            return $message;
+        }
+        $guessed = $this->guessed_products($order);
+        return $guessed !== []
+            ? SureAsShip_Box_Check::refusal_sentence($guessed)
+            : __('It had a product with no weight or size. Every product in it has both now: open the order and book it.', 'sure-as-ship-for-woocommerce');
     }
 
     /**
@@ -820,11 +839,11 @@ class SureAsShip_Order_Handler {
      * admin notice, not only whoever happens to open the order. Kept to the 20 most
      * recent.
      */
-    private static function record_auto_book_failure(WC_Order $order, string $message): void {
+    private static function record_auto_book_failure(WC_Order $order, string $message, string $code): void {
         $failures = get_option(self::AUTO_BOOK_FAILURES_OPTION, []);
         $failures = is_array($failures) ? $failures : [];
         unset($failures[$order->get_id()]);
-        $failures[$order->get_id()] = ['message' => $message, 'time' => time()];
+        $failures[$order->get_id()] = ['message' => $message, 'time' => time(), 'code' => $code];
         update_option(self::AUTO_BOOK_FAILURES_OPTION, array_slice($failures, -20, null, true), false);
     }
 
@@ -904,9 +923,12 @@ class SureAsShip_Order_Handler {
      *        never charged above it. Null (auto-book's own pick) books at today's price.
      * @param string $rate_source The chosen line's rate_source ('SAS' or 'BYOC'); '' books
      *        the line the account books by default (its own Canada Post account, if any).
+     * @param array $entered What the dialog typed (read_entered); [] nothing
+     * @param bool $save_facts Save what was typed on the products once it is booked
+     * @param string $packed_key The quote's (packed_key); '' when nobody was shown prices
      * @return array|WP_Error
      */
-    public function book_with_service(WC_Order $order, string $courier_code, string $service_code, string $origin_id = '', string $service_name = '', ?int $expected_price_cents = null, string $rate_source = '', ?bool $insure = null, ?bool $signature = null) {
+    public function book_with_service(WC_Order $order, string $courier_code, string $service_code, string $origin_id = '', string $service_name = '', ?int $expected_price_cents = null, string $rate_source = '', ?bool $insure = null, ?bool $signature = null, array $entered = [], bool $save_facts = false, string $packed_key = '') {
         $rate_data = [
             'courier_code' => $courier_code,
             'courier_name' => $this->get_carrier_display_name($courier_code),
@@ -916,6 +938,9 @@ class SureAsShip_Order_Handler {
             // The Book dialog's "For this shipment" boxes; null uses the store's settings.
             'insure' => $insure,
             'signature' => $signature,
+            'entered' => $entered,
+            'save_facts' => $save_facts,
+            'packed_key' => $packed_key,
         ];
         if ($expected_price_cents !== null) {
             $rate_data['expected_price_cents'] = $expected_price_cents;
@@ -1009,6 +1034,45 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * What the dialog says of an order whose packed parcels are over the carriers' limits, with
+     * Sure As Ship's reason in the merchant's words ("packages[0].weight_lb exceeds the 150 lb
+     * maximum" becomes "Parcel 1: the weight exceeds the 150 lb maximum").
+     */
+    private static function too_large_sentence(WP_Error $error): string {
+        $data = $error->get_error_data();
+        $said = is_array($data) && is_string($data['message'] ?? null) ? trim($data['message']) : '';
+        $said = (string) preg_replace('/^Invalid request:\s*/', '', $said);
+        $measures = [
+            'weight_lb' => __('the weight', 'sure-as-ship-for-woocommerce'),
+            'length_in' => __('the length', 'sure-as-ship-for-woocommerce'),
+            'width_in'  => __('the width', 'sure-as-ship-for-woocommerce'),
+            'height_in' => __('the height', 'sure-as-ship-for-woocommerce'),
+        ];
+        $said = (string) preg_replace_callback('/packages\[(\d+)\]\.(weight_lb|length_in|width_in|height_in)/', static fn(array $m): string => sprintf(
+            /* translators: 1: which parcel, 2: the measure, e.g. "the weight", before "exceeds the 150 lb maximum" */
+            __('Parcel %1$d: %2$s', 'sure-as-ship-for-woocommerce'),
+            (int) $m[1] + 1,
+            $measures[$m[2]]
+        ), $said);
+        return implode(' ', array_filter([
+            __('This order is too large or heavy to ship as packed.', 'sure-as-ship-for-woocommerce'),
+            $said !== '' ? self::as_sentence($said) : '',
+            __('If you packed it differently, enter the parcels yourself.', 'sure-as-ship-for-woocommerce'),
+        ]));
+    }
+
+    /**
+     * The weights, sizes and boxes a quote was asked with, as a key the dialog sends back: a
+     * product that gains, loses or changes one between the prices and Book is not booked on
+     * prices for something else, even when the price would not go up.
+     *
+     * @param array<int, array<string,mixed>> $items
+     */
+    private static function packed_key(array $items): string {
+        return md5((string) wp_json_encode(array_map(static fn(array $unit): array => array_diff_key($unit, ['declared_value_cents' => 1]), $items)));
+    }
+
+    /**
      * What the Book dialog's "For this shipment" shows: "Insure for $X" (the order's value,
      * in the store's currency) ticked when this quote insured it, "Signature required" as
      * asked, and each carrier left out for the value in Sure As Ship's words
@@ -1017,7 +1081,7 @@ class SureAsShip_Order_Handler {
      *
      * @return array{insure_offered: bool, insure_checked: bool, insure_text: string, signature_checked: bool, refusals: list<string>}
      */
-    private function for_this_shipment(array $lines, ?float $to_base, bool $insured, bool $signature, array $response): array {
+    private function for_this_shipment(array $lines, ?float $to_base, bool $insured, bool $signature, array $response, bool $several_parcels = false): array {
         $value = SureAsShip_API::insured_value($lines, $to_base, true);
         $refusals = [];
         foreach ((array) ($response['insurance_refusals'] ?? []) as $refusal) {
@@ -1026,9 +1090,15 @@ class SureAsShip_Order_Handler {
                 $refusals[] = $message . ' ' . __('Book it without insurance, or choose another carrier.', 'sure-as-ship-for-woocommerce');
             }
         }
+        // Insurance was asked for on several typed parcels: Sure As Ship's own words for why not.
+        if ($several_parcels) {
+            $message = is_array($response['insurance'] ?? null) ? trim((string) ($response['insurance']['message'] ?? '')) : '';
+            $refusals[] = $message !== '' ? $message : __('Insurance needs one parcel: with several typed parcels, we can’t tell which items are in each.', 'sure-as-ship-for-woocommerce');
+        }
         return [
             'insure_offered' => $value !== null,
             'insure_checked' => $insured,
+            'insure_blocked' => $several_parcels,
             'insure_text' => $value !== null
                 /* translators: %s: the order's value, e.g. "$3,499.99" */
                 ? sprintf(__('Insure for %s', 'sure-as-ship-for-woocommerce'), SureAsShip_API::format_money_text($value['total_cents'], $value['currency']))
@@ -1073,7 +1143,13 @@ class SureAsShip_Order_Handler {
     /**
      * Shippable order lines still to ship (refunded quantities removed).
      *
-     * @return array<int,array{data: WC_Product, quantity: int, item: WC_Order_Item_Product}>
+     * A line whose product was deleted since is one of them, with no product ('deleted'): it
+     * was left out without a word, so a label was bought for the rest of the order (2026-11-30,
+     * the hub's parity check). WooCommerce keeps nothing on the line that says it ships, so it
+     * counts only on an order that ships something: one with a shipping method, or another line
+     * that ships. A line that never had a product (a custom one) is still left out.
+     *
+     * @return array<int,array{data: ?WC_Product, quantity: int, item: WC_Order_Item_Product, deleted: bool}>
      */
     private function build_order_item_list(WC_Order $order): array {
         $list = [];
@@ -1082,33 +1158,61 @@ class SureAsShip_Order_Handler {
                 continue;
             }
             $product = $item->get_product();
-            if (!$product || !$product->needs_shipping()) {
+            $deleted = !$product && array_filter(SureAsShip_Item_Facts::stored_product_ids((int) $item_id)) !== [];
+            if (!$deleted && (!$product || !$product->needs_shipping())) {
                 continue;
             }
             $qty = (int) $item->get_quantity() - absint($order->get_qty_refunded_for_item($item_id));
             if ($qty > 0) {
-                $list[] = ['data' => $product, 'quantity' => $qty, 'item' => $item];
+                $list[] = ['data' => $deleted ? null : $product, 'quantity' => $qty, 'item' => $item, 'deleted' => $deleted];
             }
         }
-        return $list;
+        $ships = $order->get_shipping_methods() !== [] || array_filter($list, static fn($line) => !$line['deleted']) !== [];
+        return $ships ? $list : [];
+    }
+
+    /** Whether the order has anything to ship (the order screen's box and Book button). */
+    public function ships_anything(WC_Order $order): bool {
+        return $this->build_order_item_list($order) !== [];
+    }
+
+    /**
+     * What the Book dialog sent: the facts typed for products with none, and the typed parcels,
+     * checked against the order. Nothing typed for a page from before 2.0.31.
+     *
+     * @return array{facts: array<string, array<string, float>>, parcels: list<array{weight: float, length: float, width: float, height: float}>}|WP_Error
+     */
+    public function read_entered(WC_Order $order, string $facts_json, string $parcels_json) {
+        $facts = SureAsShip_Item_Facts::read_facts($facts_json, SureAsShip_Item_Facts::to_fill($this->build_order_item_list($order)));
+        if (is_wp_error($facts)) {
+            return $facts;
+        }
+        $parcels = SureAsShip_Item_Facts::read_parcels($parcels_json);
+        return is_wp_error($parcels) ? $parcels : ['facts' => $facts, 'parcels' => $parcels];
+    }
+
+    /**
+     * The order's lines with what was typed for each.
+     *
+     * @param array<int,array<string,mixed>> $lines
+     * @param array<string, array<string, float>> $facts
+     * @return array<int,array<string,mixed>>
+     */
+    private static function with_typed(array $lines, array $facts): array {
+        foreach ($lines as $i => $line) {
+            $lines[$i]['typed'] = $facts[SureAsShip_Item_Facts::key($line)] ?? [];
+        }
+        return $lines;
     }
 
     /**
      * The products in this order whose parcel would be a guess: no weight, or no size
-     * (SureAsShip_API::missing_facts), one entry per product, in order.
+     * (SureAsShip_API::missing_facts), or deleted since, one entry per product, in order.
      *
-     * @return array<int, array{name: string, weight: bool, size: bool}>
+     * @return list<array{key: string, name: string, weight: bool, size: bool, sides: list<string>, known: array<string,float>, deleted: bool, product: ?WC_Product}>
      */
     public function guessed_products(WC_Order $order): array {
-        $guessed = [];
-        foreach ($this->build_order_item_list($order) as $line) {
-            $product = $line['data'];
-            $missing = SureAsShip_API::missing_facts($product);
-            if ($missing['weight'] || $missing['size']) {
-                $guessed[$product->get_id()] = ['name' => wp_strip_all_tags($product->get_name())] + $missing;
-            }
-        }
-        return array_values($guessed);
+        return SureAsShip_Item_Facts::to_fill($this->build_order_item_list($order));
     }
 
     /**
@@ -1308,7 +1412,9 @@ class SureAsShip_Order_Handler {
         $code = is_string($response['code'] ?? null) ? $response['code'] : '';
         // Insured for more than the carrier covers (hub 2026-11-29): its sentence says the limit,
         // the value and what to do, and nothing was booked or charged. Shown as is.
-        if ($code === self::INSURANCE_OVER_LIMIT) {
+        // So are the two refusals of typed parcels (hub 2026-11-30): insurance on several, and
+        // customs weights that come to more than the parcels.
+        if (in_array($code, [self::INSURANCE_OVER_LIMIT, 'INSURANCE_NEEDS_ONE_PARCEL', 'CUSTOMS_WEIGHT_OVER_PARCEL'], true)) {
             return $raw;
         }
 
@@ -1376,7 +1482,13 @@ class SureAsShip_Order_Handler {
         $to = $this->build_to_address($order);
 
         $carrier = (string) ($rate_data['courier_code'] ?? 'canadapost');
-        $insurance = $this->api->insurance_request($this->build_order_item_list($order), SureAsShip_API::order_to_base_factor($order), $rate_data['insure'] ?? null);
+        // What the Book dialog typed: facts on the lines, or the parcels themselves.
+        $parcels = SureAsShip_Item_Facts::api_parcels((array) ($rate_data['entered']['parcels'] ?? []));
+        $lines = self::with_typed($this->build_order_item_list($order), (array) ($rate_data['entered']['facts'] ?? []));
+        // Several typed parcels are never insured: which products are in which is not known,
+        // and the API refuses it (INSURANCE_NEEDS_ONE_PARCEL).
+        $insure = count($parcels) > 1 ? false : ($rate_data['insure'] ?? null);
+        $insurance = $this->api->insurance_request($lines, SureAsShip_API::order_to_base_factor($order), $insure, $parcels !== []);
 
         $shipment_data = [
             // E-Commerce API create() contract: 'carrier' + 'service' (the customer's
@@ -1395,7 +1507,7 @@ class SureAsShip_Order_Handler {
             'options' => $this->build_accessorial_options($rate_data['signature'] ?? null) + $insurance['options'],
             'pickup' => $this->build_pickup_request($from, $order, $carrier),
             'reference' => $this->order_reference($order),
-        ] + $insurance['fields'];
+        ] + $insurance['fields'] + ($parcels !== [] ? ['parcels' => $parcels] : []);
         // Whose account the chosen line is on ('SAS' ours, 'BYOC' the merchant's own): the
         // API prices, charges and books that one. None (an order placed before 2.0.20, or an
         // older API) books the account's default line, as before.
@@ -1413,7 +1525,7 @@ class SureAsShip_Order_Handler {
         $from_country = strtoupper((string) $from['country']);
         $to_country = strtoupper((string) $to['country']);
         if ($from_country !== '' && $to_country !== '' && $from_country !== $to_country) {
-            $shipment_data += $this->build_customs($order, $from_country);
+            $shipment_data += $this->build_customs($order, $from_country, $lines);
         }
 
         return $shipment_data;
@@ -1423,8 +1535,10 @@ class SureAsShip_Order_Handler {
      * Commodities, attestation and customs defaults for a cross-border shipment.
      * Each order line becomes one commodity; HS code and country of manufacture come
      * from the product (or its parent, for variations), then the plugin defaults.
+     *
+     * @param array<int,array<string,mixed>> $lines The order's lines, with what was typed
      */
-    private function build_customs(WC_Order $order, string $from_country): array {
+    private function build_customs(WC_Order $order, string $from_country, array $lines): array {
         $settings = get_option('woocommerce_sureasship_settings', []);
 
         // An order paid in another currency through WooPayments Multi-Currency is restated
@@ -1433,12 +1547,15 @@ class SureAsShip_Order_Handler {
         $to_base = SureAsShip_API::order_to_base_factor($order);
 
         $commodities = [];
-        foreach ($this->build_order_item_list($order) as $entry) {
+        foreach ($lines as $entry) {
             /** @var WC_Order_Item_Product $item */
             $item = $entry['item'];
             // Unit value: the price paid per unit (the API falls back to the product price).
             $unit_value = (int) $item->get_quantity() > 0 ? ((float) $item->get_subtotal() / (int) $item->get_quantity()) : 0.0;
-            $commodities[] = $this->api->build_commodity($entry['data'], $entry['quantity'], SureAsShip_API::to_base_amount($unit_value, $to_base ?? 1.0), $from_country);
+            $unit_value = SureAsShip_API::to_base_amount($unit_value, $to_base ?? 1.0);
+            $commodities[] = $entry['data'] instanceof WC_Product
+                ? $this->api->build_commodity($entry['data'], $entry['quantity'], $unit_value, $from_country, (array) ($entry['typed'] ?? []))
+                : $this->api->build_deleted_commodity($entry, $unit_value, $from_country);
         }
 
         $customs_data = [];
@@ -1486,10 +1603,24 @@ class SureAsShip_Order_Handler {
         $carrier_name = $rate_data['courier_name'] ?? $this->get_carrier_display_name((string) ($rate_data['courier_code'] ?? ''));
         $service_name = $rate_data['service_name'] ?? '';
 
+        // Nothing is booked on a guess (Jeff, 2026-11-30): every product's weight and size is
+        // known, its own or typed in the dialog, or the parcels were typed.
+        $entered = (array) ($rate_data['entered'] ?? []);
+        $to_fill = $this->guessed_products($order);
+        $parcels = SureAsShip_Item_Facts::api_parcels((array) ($entered['parcels'] ?? []));
+        $missing = $parcels === [] ? SureAsShip_Item_Facts::still_missing($to_fill, (array) ($entered['facts'] ?? [])) : [];
+        if ($missing !== []) {
+            return new WP_Error('product_details_missing', SureAsShip_Box_Check::missing_sentence($missing), ['status' => 422]);
+        }
+
         $shipment_data = $this->build_shipment_data($order, $rate_data, $origin_id);
 
         if (empty($shipment_data['items'])) {
             return new WP_Error('no_packages', __('No shippable items for this order.', 'sure-as-ship-for-woocommerce'));
+        }
+        $packed_key = (string) ($rate_data['packed_key'] ?? '');
+        if ($packed_key !== '' && $packed_key !== self::packed_key($shipment_data['items'])) {
+            return new WP_Error('facts_changed', __('A weight or size of this order’s items changed after these prices were shown, so nothing was booked. Check the parcels and the price, then book again.', 'sure-as-ship-for-woocommerce'), ['status' => 422]);
         }
 
         $response = $this->api->book_shipment($shipment_data);
@@ -1517,6 +1648,8 @@ class SureAsShip_Order_Handler {
                 'dimensions' => sprintf('%.1f×%.1f×%.1f in', (float) ($package['length_in'] ?? 0), (float) ($package['width_in'] ?? 0), (float) ($package['height_in'] ?? 0)),
                 'weight' => sprintf('%.2f lb', (float) ($package['weight_lb'] ?? 0)),
                 'box_name' => $package['box_name'] ?? null,
+                // Typed in the Book dialog, not packed by Sure As Ship.
+                'typed' => is_array($package) && !empty($package['typed']),
                 // One of a product's own boxes: "“Sauna”, box 1 of 2", else ''.
                 'own_box' => is_array($package) ? SureAsShip_Box_Check::own_box_label($package) : '',
             ];
@@ -1585,7 +1718,11 @@ class SureAsShip_Order_Handler {
         // boxes is said too, so a merchant learns it from the booking, not the carrier's bill
         // (an order note, below, like every booking warning).
         $packing_warnings = SureAsShip_Box_Check::unboxed_lines($packed);
-        $warnings = array_merge(self::booking_warnings($response, $shipment_data['commodities'] ?? []), $packing_warnings);
+        $warnings = array_merge(
+            self::booking_warnings($response, $shipment_data['commodities'] ?? []),
+            $packing_warnings,
+            self::replay_warnings($response, $parcels, $packed)
+        );
         if ($warnings !== []) {
             $order->update_meta_data(self::BOOKING_WARNINGS_META, $warnings);
         } else {
@@ -1687,6 +1824,34 @@ class SureAsShip_Order_Handler {
             $order->add_order_note($warning);
         }
 
+        // The store insures such an order, but several typed parcels can't be.
+        if (count($parcels) > 1 && ($rate_data['insure'] ?? null) !== false
+            && SureAsShip_API::insured_value(self::with_typed($this->build_order_item_list($order), (array) ($entered['facts'] ?? [])), SureAsShip_API::order_to_base_factor($order), $rate_data['insure'] ?? null) !== null) {
+            $order->add_order_note(__('Booked without insurance. Insurance needs one parcel: with several typed parcels, Sure As Ship can’t tell which items are in each.', 'sure-as-ship-for-woocommerce'));
+        }
+
+        // What was typed, kept with the products: the order is booked whatever happens here.
+        if (!empty($rate_data['save_facts'])) {
+            $kept = SureAsShip_Item_Facts::save($to_fill, (array) ($entered['facts'] ?? []));
+            if ($kept['saved'] !== []) {
+                $order->add_order_note(sprintf(
+                    /* translators: %s: product names */
+                    __('The weight and size entered in the Book dialog were saved on: %s.', 'sure-as-ship-for-woocommerce'),
+                    '“' . implode('”, “', $kept['saved']) . '”'
+                ));
+                SureAsShip_Catalog_Export::queue_products($kept['ids']);
+            }
+            if ($kept['failed'] !== []) {
+                $unsaved = sprintf(
+                    /* translators: %s: product names */
+                    __('The weight and size entered in the Book dialog could not be saved on: %s. Add them on the product’s Shipping tab.', 'sure-as-ship-for-woocommerce'),
+                    '“' . implode('”, “', $kept['failed']) . '”'
+                );
+                $order->add_order_note($unsaved);
+                $warnings[] = $unsaved;
+            }
+        }
+
         // What to do with the commercial invoice (hub CustomsInvoiceGuidance), as the hub words
         // it: FedEx without customs attestation needs paper, and when the booking claimed CUSMA
         // that paper is the invoice FedEx generated, which carries the claim. Null when there
@@ -1734,6 +1899,31 @@ class SureAsShip_Order_Handler {
             $lines[] = $names !== [] ? $message . ' (' . implode(', ', $names) . ')' : $message;
         }
         return $lines;
+    }
+
+    /**
+     * What a booking says when the parcels it booked are not the ones asked for: Sure As Ship had
+     * already booked this order (a first try that timed out) and answered with that shipment, or
+     * it booked other parcels than the ones typed. Each is named, so the merchant knows what the
+     * label says.
+     *
+     * @param list<array{weight_lb: float, length_in: float, width_in: float, height_in: float}> $parcels The typed parcels, [] for none
+     * @param array<int, mixed> $packed The answer's packages
+     * @return list<string>
+     */
+    private static function replay_warnings(array $response, array $parcels, array $packed): array {
+        $replayed = !empty($response['replayed']);
+        $same = $parcels === [] || SureAsShip_Item_Facts::booked_as_typed($parcels, $packed);
+        if ($packed === [] || (!$replayed && $same)) {
+            return [];
+        }
+        $booked = implode('; ', SureAsShip_Box_Check::parcel_lines($packed));
+        if ($replayed) {
+            /* translators: %s: the parcels that were booked, e.g. "Parcel 1: 12 × 8 × 6 in, 2 lb" */
+            return [sprintf(__('Sure As Ship had already booked this order, so nothing new was booked. The label is for: %s. If that is not what you are shipping, void this shipment and book it again.', 'sure-as-ship-for-woocommerce'), $booked)];
+        }
+        /* translators: %s: the parcels that were booked, e.g. "Parcel 1: 12 × 8 × 6 in, 2 lb" */
+        return [sprintf(__('Sure As Ship did not book the parcels you entered. The label is for: %s. If that is not what you are shipping, void this shipment and book it again.', 'sure-as-ship-for-woocommerce'), $booked)];
     }
 
     /**
@@ -2051,20 +2241,46 @@ class SureAsShip_Order_Handler {
     /**
      * Live quote for an order, for booking a service from the order screen.
      *
+     * With a product's weight or size unknown and no parcels typed, no prices: the answer says
+     * what to enter (needs_facts) and Sure As Ship is not asked, so no price is ever shown for
+     * a guessed parcel.
+     *
+     * @param array $entered What the dialog typed (read_entered); [] nothing
      * @return array|WP_Error
      */
-    public function get_quote_for_order(WC_Order $order, string $origin_id = '', ?bool $insure = null, ?bool $signature = null) {
+    public function get_quote_for_order(WC_Order $order, string $origin_id = '', ?bool $insure = null, ?bool $signature = null, array $entered = []) {
         // Raw items + packing config — the server packs (same code as checkout + the
         // booking), so this re-quote matches both. Insured as the Book dialog's box says, else
         // as the store chose (SureAsShip_API::insurance_request), as the booking will be.
         $lines = $this->build_order_item_list($order);
-        $to_base = SureAsShip_API::order_to_base_factor($order);
-        $insurance = $this->api->insurance_request($lines, $to_base, $insure);
-        $items = $insurance['items'];
-
-        if (empty($items)) {
+        if ($lines === []) {
             return new WP_Error('no_packages', __('No shippable items in order.', 'sure-as-ship-for-woocommerce'));
         }
+        $facts = (array) ($entered['facts'] ?? []);
+        $parcels = SureAsShip_Item_Facts::api_parcels((array) ($entered['parcels'] ?? []));
+        $to_fill = SureAsShip_Item_Facts::to_fill($lines);
+        $lines = self::with_typed($lines, $facts);
+        $fields = SureAsShip_Item_Facts::fields($to_fill);
+        $units = (int) array_sum(array_column($lines, 'quantity'));
+        $missing = $parcels === [] ? SureAsShip_Item_Facts::still_missing($to_fill, $facts) : [];
+        if ($missing !== []) {
+            return [
+                'needs_facts' => true,
+                'needs_text' => SureAsShip_Box_Check::missing_sentence($missing),
+                'items_to_fill' => $fields,
+                'rates' => [],
+                'selected_key' => '',
+                'packing_warnings' => [],
+                'parcels' => [],
+                'for_this_shipment' => null,
+                /* translators: %d: number of items */
+                'package_summary' => sprintf(_n('%d item', '%d items', $units, 'sure-as-ship-for-woocommerce'), $units),
+            ];
+        }
+
+        $to_base = SureAsShip_API::order_to_base_factor($order);
+        $insurance = $this->api->insurance_request($lines, $to_base, $insure, $parcels !== []);
+        $items = $insurance['items'];
 
         $from = $this->build_from_address($origin_id);
         $to = $this->build_to_address($order);
@@ -2092,7 +2308,7 @@ class SureAsShip_Order_Handler {
             'options' => $this->build_accessorial_options($signature) + $insurance['options'],
             // Both lines when the account has its own Canada Post account (as at checkout).
             'rate_sources' => true,
-        ] + $insurance['fields'];
+        ] + $insurance['fields'] + ($parcels !== [] ? ['parcels' => $parcels] : []);
 
         // Same carriers as checkout: the dialog offered services from carriers the
         // merchant had switched off (2026-09-13 QA). A zone can choose its own, so they
@@ -2106,7 +2322,7 @@ class SureAsShip_Order_Handler {
         // Cross-border: the order's customs lines, so the quote includes the prepaid US
         // duties the booking will charge (without them the dialog under-stated the price).
         if (strtoupper((string) $from['country']) !== strtoupper((string) ($to['country'] ?: 'CA'))) {
-            $customs = $this->build_customs($order, strtoupper((string) $from['country']));
+            $customs = $this->build_customs($order, strtoupper((string) $from['country']), $lines);
             if (!empty($customs['commodities'])) {
                 $request_data['commodities'] = $customs['commodities'];
                 $request_data['customs'] = ['currency' => $customs['customs']['currency']];
@@ -2114,6 +2330,13 @@ class SureAsShip_Order_Handler {
         }
 
         $response = $this->api->request('POST', '/rates', $request_data);
+
+        // The order as packed is over every carrier's limits: the merchant may have packed it
+        // otherwise, so the dialog still takes the parcels.
+        if (is_wp_error($response) && $parcels === []
+            && (SureAsShip_Shipping_Method::is_over_carrier_limits($response) || strpos(self::error_field($response), 'packages.') === 0)) {
+            return new WP_Error('parcels_too_large', self::too_large_sentence($response), $response->get_error_data());
+        }
 
         if (is_wp_error($response)) {
             // A refusal Sure As Ship wrote for the merchant is shown as it is, as the Shopify app's
@@ -2126,6 +2349,15 @@ class SureAsShip_Order_Handler {
         }
 
         $rates = is_array($response['rates'] ?? null) ? $response['rates'] : [];
+
+        // A Sure As Ship that does not know typed parcels packs the order itself: its prices are
+        // for other parcels, so none are shown and nothing can be booked from them.
+        if ($parcels !== []) {
+            $taken = array_filter((array) ($response['packages'] ?? []), static fn($package) => is_array($package) && !empty($package['typed']));
+            if (count($taken) !== count($parcels)) {
+                return new WP_Error('parcels_not_used', __('Sure As Ship didn’t use the parcels you entered, so it can’t price them. Nothing was booked. Please try again later.', 'sure-as-ship-for-woocommerce'));
+            }
+        }
 
         if (empty($rates)) {
             return new WP_Error('no_rates', __('No shipping rates available for this destination.', 'sure-as-ship-for-woocommerce'));
@@ -2206,34 +2438,37 @@ class SureAsShip_Order_Handler {
         }
         unset($rate);
 
-        $total_weight = 0.0;
-        foreach ($items as $pkg) {
-            $total_weight += (float) ($pkg['weight_lb'] ?? 0);
+        // What the parcels Sure As Ship rated weigh (the items' weights for one that does not say
+        // them): a product in its own boxes weighs what its boxes do, not its own weight.
+        $total_weight = (float) array_sum(array_map(static fn($pkg) => is_array($pkg) ? (float) ($pkg['weight_lb'] ?? 0) : 0.0, (array) ($response['packages'] ?? [])));
+        if ($total_weight <= 0) {
+            $total_weight = (float) array_sum(array_map(static fn($pkg) => (float) ($pkg['weight_lb'] ?? 0), $items));
         }
-
-        // A product with no weight or no size, quoted at the defaults (booking it by hand from
-        // here is the merchant's choice; auto-booking refuses it).
-        $defaults = $this->api->get_defaults_in_inches_pounds();
-        $guessed_lines = array_map(static fn($fact) => SureAsShip_Box_Check::guessed_sentence($fact, $defaults), $this->guessed_products($order));
 
         // The server packs items into boxes; this summary reports the item (unit)
         // count + total weight, and `parcels` the parcels Sure As Ship packed for the quote.
         return [
+            'needs_facts' => false,
+            'items_to_fill' => $fields,
+            // What these prices are for: a weight or size that changes before Book is refused.
+            'packed_key' => self::packed_key($items),
             'rates' => $formatted_rates,
             'selected_key' => $selected ? $selected['key'] : '',
-            // What is guessed, and a product that fits none of the ticked boxes (from the
-            // packages Sure As Ship rated), said before anything is booked. Plain text,
-            // inserted with .text().
-            'packing_warnings' => array_merge($guessed_lines, SureAsShip_Box_Check::unboxed_lines($response['packages'] ?? [])),
+            // A product that fits none of the ticked boxes (from the packages Sure As Ship
+            // rated), or typed parcels that can't hold what is in them, said before anything
+            // is booked. Plain text, inserted with .text().
+            'packing_warnings' => array_merge(SureAsShip_Item_Facts::parcel_warnings($lines, $parcels), SureAsShip_Box_Check::unboxed_lines($response['packages'] ?? [])),
+            // The same parcels in the store's units, to start from when they are corrected.
+            'parcel_values' => SureAsShip_Box_Check::parcel_values($response['packages'] ?? []),
             // The parcels as they would be booked, one line each: the box, its size and weight.
             'parcels' => SureAsShip_Box_Check::parcel_lines($response['packages'] ?? []),
             // "For this shipment": the two boxes, as this quote was asked (the store's settings
             // until the merchant changes them), and why a carrier is left out for the value.
-            'for_this_shipment' => $this->for_this_shipment($lines, $to_base, $insurance['insured'] !== null, $signature ?? $this->signature_by_default(), $response),
+            'for_this_shipment' => $this->for_this_shipment($lines, $to_base, $insurance['insured'] !== null && count($parcels) < 2, $signature ?? $this->signature_by_default(), $response, count($parcels) > 1 && $insurance['insured'] !== null),
             'package_summary' => sprintf(
                 /* translators: 1: number of items, 2: total weight in pounds */
-                _n('%1$d item, %2$.2f lb', '%1$d items, %2$.2f lb', count($items), 'sure-as-ship-for-woocommerce'),
-                count($items),
+                _n('%1$d item, %2$.2f lb', '%1$d items, %2$.2f lb', $units, 'sure-as-ship-for-woocommerce'),
+                $units,
                 $total_weight
             ),
         ];

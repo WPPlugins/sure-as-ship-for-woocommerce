@@ -932,18 +932,24 @@ class SureAsShip_API {
      * and the booking path share it. Weights/dimensions are converted from the store's
      * units to the pounds/inches the API expects; the SERVER (CartPacker) packs.
      *
-     * @param array $contents Each ['data' => WC_Product, 'quantity' => int].
+     * @param array $contents Each ['data' => WC_Product, 'quantity' => int]; an order line may
+     *        also carry 'typed' (the Book dialog's facts, SureAsShip_Item_Facts) and, when its
+     *        product was deleted, 'deleted' with no product.
+     * @param bool $known_only Beside typed parcels: what a product has and what was typed, with
+     *        nothing in place of what is missing (Sure As Ship does not pack these items).
      * @return array<int,array<string,mixed>> packing_unit() entries, one per unit
      */
-    public function build_items(array $contents, ?float $value_to_base = null): array {
+    public function build_items(array $contents, ?float $value_to_base = null, bool $known_only = false): array {
         $items = [];
         foreach ($contents as $item) {
             $product = $item['data'] ?? null;
-            if (!$product || !$product->needs_shipping()) {
+            $deleted = !$product && !empty($item['deleted']);
+            if (!$deleted && (!$product || !$product->needs_shipping())) {
                 continue;
             }
             $quantity = max(1, (int) ($item['quantity'] ?? 1));
-            $unit = $this->packing_unit($product);
+            $typed = is_array($item['typed'] ?? null) ? $item['typed'] : [];
+            $unit = $deleted ? $this->deleted_unit($item, $typed, $known_only) : $this->packing_unit($product, $typed, $known_only);
             // Insured (insurance_request): each unit says what it is worth, and Sure As Ship
             // insures each parcel for what is packed in it.
             if ($value_to_base !== null) {
@@ -995,7 +1001,7 @@ class SureAsShip_API {
         $total = 0;
         foreach ($lines as $line) {
             $product = $line['data'] ?? null;
-            if ($product instanceof WC_Product && $product->needs_shipping()) {
+            if ($product instanceof WC_Product ? $product->needs_shipping() : !empty($line['deleted'])) {
                 $total += self::unit_value_cents($line, $to_base) * max(1, (int) ($line['quantity'] ?? 1));
             }
         }
@@ -1012,10 +1018,10 @@ class SureAsShip_API {
      *
      * @return array{items: array, options: array<string, bool>, fields: array<string, string>, insured: array{total_cents: int, currency: string}|null}
      */
-    public function insurance_request(array $lines, ?float $to_base, ?bool $insure = null): array {
+    public function insurance_request(array $lines, ?float $to_base, ?bool $insure = null, bool $known_only = false): array {
         $insured = self::insured_value($lines, $to_base, $insure);
         return [
-            'items' => $this->build_items($lines, $insured !== null ? $to_base : null),
+            'items' => $this->build_items($lines, $insured !== null ? $to_base : null, $known_only),
             'options' => $insured !== null ? ['insure' => true] : [],
             'fields' => $insured !== null ? ['declared_value_currency' => $insured['currency']] : [],
             'insured' => $insured,
@@ -1136,12 +1142,67 @@ class SureAsShip_API {
      * Sure As Ship then ships the unit as exactly those parcels and does not pack its own
      * weight and size, which are still sent as before.
      *
+     * What was typed for it in the Book dialog stands in for what the product does not have.
+     * Beside typed parcels ($known_only) nothing else does: what is still missing is left out,
+     * so a default is never sent as a fact.
+     *
      * @param WC_Product $product
-     * @return array{ref: string, sku: string, weight_lb: float, length_in: float, width_in: float, height_in: float, own_boxes?: list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>}
+     * @param array<string,float> $typed SureAsShip_Item_Facts facts, in the store's units
+     * @return array{ref: string, sku: string, weight_lb?: float, length_in?: float, width_in?: float, height_in?: float, own_boxes?: list<array{length_in: float, width_in: float, height_in: float, weight_lb: float}>}
      */
-    public function packing_unit($product): array {
+    public function packing_unit($product, array $typed = [], bool $known_only = false): array {
+        $own = self::line_measures($product, $typed);
+        $boxes = self::own_box_parcels($product);
+        $named = [
+            'ref' => self::packing_ref($product),
+            // The catalogue key the customs lines use, so Sure As Ship can record which products
+            // each booked package holds (shipment_packages.meta.contents, 2026-11-26). Packing ignores it.
+            'sku' => self::catalog_key($product),
+        ];
+        $boxed = $boxes !== [] ? ['own_boxes' => $boxes] : [];
+        if ($known_only) {
+            return $named + self::known_measures($own) + $boxed;
+        }
+        return $named + $this->with_defaults($own) + $boxed;
+    }
+
+    /**
+     * One unit of a deleted product's line, under the order line's own ref: what was typed for
+     * it, and beside typed parcels only that.
+     *
+     * @param array<string,mixed> $line
+     * @param array<string,float> $typed
+     * @return array<string,mixed>
+     */
+    private function deleted_unit(array $line, array $typed, bool $known_only): array {
+        $measures = self::line_measures(null, $typed);
+        $named = ['ref' => SureAsShip_Item_Facts::deleted_ref($line), 'sku' => self::deleted_key($line)];
+        return $named + ($known_only ? self::known_measures($measures) : $this->with_defaults($measures));
+    }
+
+    /** The catalogue key a deleted product would have had with no SKU; its SKU is gone with it. */
+    private static function deleted_key(array $line): string {
+        $item = $line['item'] ?? null;
+        if (!$item instanceof WC_Order_Item_Product) {
+            return '';
+        }
+        [$product_id, $variation_id] = SureAsShip_Item_Facts::stored_product_ids($item->get_id());
+        return $variation_id > 0 ? 'woo-v' . $variation_id : 'woo-' . $product_id;
+    }
+
+    /** Only the measures that are known. */
+    private static function known_measures(array $measures): array {
+        return array_filter($measures, static fn($value) => $value !== null);
+    }
+
+    /**
+     * Measures with the Default Weight and Default Dimensions in place of what is missing.
+     *
+     * @param array{weight_lb: ?float, length_in: ?float, width_in: ?float, height_in: ?float} $own
+     * @return array{weight_lb: float, length_in: float, width_in: float, height_in: float}
+     */
+    private function with_defaults(array $own): array {
         [$default_dims, $default_weight_lb] = $this->get_defaults_in_inches_pounds();
-        $own = self::own_measures($product);
         // Dimensions are all-or-nothing, like the Shopify connector: a product with only some
         // dimensions set uses the default box, never a mix of the two (own_measures).
         $dims = $own['length_in'] !== null
@@ -1149,17 +1210,13 @@ class SureAsShip_API {
             : $default_dims;
 
         return [
-            'ref'       => self::packing_ref($product),
-            // The catalogue key the customs lines use, so Sure As Ship can record which products
-            // each booked package holds (shipment_packages.meta.contents, 2026-11-26). Packing ignores it.
-            'sku'       => self::catalog_key($product),
             // Floor every packed unit's weight at 0.1 lb, matching the Shopify
             // connector (RatesController/WebhooksController: max($weightLb, 0.1)).
             'weight_lb' => max($own['weight_lb'] ?? $default_weight_lb, 0.1),
             'length_in' => $dims['length'],
             'width_in'  => $dims['width'],
             'height_in' => $dims['height'],
-        ] + (($boxes = self::own_box_parcels($product)) !== [] ? ['own_boxes' => $boxes] : []);
+        ];
     }
 
     /**
@@ -1172,12 +1229,31 @@ class SureAsShip_API {
      * @return array{weight_lb: ?float, length_in: ?float, width_in: ?float, height_in: ?float}
      */
     public static function own_measures($product): array {
-        $missing = self::own_facts_missing($product);
+        return self::line_measures($product);
+    }
+
+    /**
+     * own_measures() with what was typed in the Book dialog for each measure the product does
+     * not have, one by one (a product with a length and a width takes a typed height). No
+     * product: a deleted product's line, which has only what was typed.
+     *
+     * @param WC_Product|null $product
+     * @param array<string,float> $typed weight, length, width, height in the store's units
+     * @return array{weight_lb: ?float, length_in: ?float, width_in: ?float, height_in: ?float}
+     */
+    public static function line_measures($product, array $typed = []): array {
+        $value = static function (string $name) use ($product, $typed): float {
+            $own = $product ? floatval($product->{"get_$name"}()) : 0.0;
+            return $own > 0 ? $own : (float) ($typed[$name] ?? 0);
+        };
+        $weight = $value('weight');
+        $dims = [$value('length'), $value('width'), $value('height')];
+        $sized = min($dims) > 0;
         return [
-            'weight_lb' => $missing['weight'] ? null : max(self::convert_weight(floatval($product->get_weight()), 'lb'), 0.1),
-            'length_in' => $missing['size'] ? null : self::convert_dimension(floatval($product->get_length()), 'in'),
-            'width_in'  => $missing['size'] ? null : self::convert_dimension(floatval($product->get_width()), 'in'),
-            'height_in' => $missing['size'] ? null : self::convert_dimension(floatval($product->get_height()), 'in'),
+            'weight_lb' => $weight > 0 ? max(self::convert_weight($weight, 'lb'), 0.1) : null,
+            'length_in' => $sized ? self::convert_dimension($dims[0], 'in') : null,
+            'width_in'  => $sized ? self::convert_dimension($dims[1], 'in') : null,
+            'height_in' => $sized ? self::convert_dimension($dims[2], 'in') : null,
         ];
     }
 
@@ -1250,10 +1326,15 @@ class SureAsShip_API {
      * variations), then the plugin defaults. Every line also carries the product's sku and
      * product_url, plus whichever U.S. customs answers it has (us_customs_answers).
      *
+     * A product with no weight anywhere has no weight_lb: Sure As Ship gives it its share of
+     * what the parcels weigh (2026-11-30; it was declared at half a pound, which could come to
+     * more than its parcel).
+     *
      * @param WC_Product $product
      * @param float $unit_value Price paid per unit; <= 0 falls back to the product price.
+     * @param array<string,float> $typed The Book dialog's facts for it, in the store's units
      */
-    public function build_commodity($product, int $quantity, float $unit_value, string $from_country): array {
+    public function build_commodity($product, int $quantity, float $unit_value, string $from_country, array $typed = []): array {
         // Customs rejects or holds a $0 commodity, so clamp to a $1 minimum.
         if ($unit_value <= 0) {
             $unit_value = (float) $product->get_price();
@@ -1263,13 +1344,14 @@ class SureAsShip_API {
         }
 
         // Per-unit weight in pounds: the product's own; else, for one that ships in its own
-        // boxes, the boxes' weights added up (the hub's rule too, 2026-11-24); else half a pound.
+        // boxes, the boxes' weights added up (the hub's rule too, 2026-11-24); else what was
+        // typed for it in the Book dialog; else none.
         $weight_lb = SureAsShip_Box_Packer::to_pounds((float) $product->get_weight());
         if ($weight_lb <= 0) {
             $weight_lb = array_sum(array_map(static fn(array $box) => SureAsShip_Box_Packer::to_pounds($box['weight']), self::own_boxes($product)));
         }
         if ($weight_lb <= 0) {
-            $weight_lb = 0.5;
+            $weight_lb = SureAsShip_Box_Packer::to_pounds((float) ($typed['weight'] ?? 0));
         }
 
         $fields = $this->product_customs_fields($product, $from_country);
@@ -1279,8 +1361,28 @@ class SureAsShip_API {
             'country_of_manufacture' => $fields['country_of_manufacture'],
             'quantity' => $quantity,
             'unit_value_cents' => (int) round($unit_value * 100),
-            'weight_lb' => round($weight_lb, 3),
-        ] + $fields;
+        ] + ($weight_lb > 0 ? ['weight_lb' => max(0.001, round($weight_lb, 3))] : []) + $fields;
+    }
+
+    /**
+     * The customs line of a deleted product: the name the order gave it, the plugin's default
+     * HS code and country, and its typed weight, if any. Its own answers went with it.
+     *
+     * @param array<string,mixed> $line
+     */
+    public function build_deleted_commodity(array $line, float $unit_value, string $from_country): array {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        $hs = trim((string) ($settings['customs_default_hs_code'] ?? ''));
+        $country = strtoupper(trim((string) ($settings['customs_default_country_of_manufacture'] ?? '')));
+        $weight_lb = SureAsShip_Box_Packer::to_pounds((float) (((array) ($line['typed'] ?? []))['weight'] ?? 0));
+        return [
+            'description' => SureAsShip_Item_Facts::name($line),
+            'harmonized_code' => $hs !== '' ? $hs : null,
+            'country_of_manufacture' => $country === '' || $country === 'OTHER' ? strtoupper($from_country) : $country,
+            'quantity' => max(1, (int) ($line['quantity'] ?? 1)),
+            'unit_value_cents' => (int) round(($unit_value > 0 ? $unit_value : 1.0) * 100),
+            'sku' => self::deleted_key($line),
+        ] + ($weight_lb > 0 ? ['weight_lb' => max(0.001, round($weight_lb, 3))] : []);
     }
 
     /**

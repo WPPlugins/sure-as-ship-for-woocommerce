@@ -1127,6 +1127,78 @@
     margin-bottom: 8px;
 }
 
+/* How this order ships: the weights and sizes asked for, or the parcels typed. */
+.sureasship-ships-as {
+    border: 0;
+    margin: 0 0 16px;
+    padding: 0;
+}
+
+.sureasship-ships-as > legend {
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.sureasship-facts,
+.sureasship-typed-parcels {
+    margin-top: 8px;
+}
+
+.sureasship-entry {
+    border: 1px solid #c3c4c7;
+    border-radius: 4px;
+    margin: 8px 0;
+    padding: 6px 12px 10px;
+}
+
+.sureasship-entry legend {
+    font-weight: 600;
+    padding: 0 4px;
+}
+
+.sureasship-entry-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.sureasship-entry-cell label {
+    display: block;
+    margin-bottom: 2px;
+}
+
+.sureasship-entry-cell input[type="number"] {
+    width: 88px;
+    min-height: 32px;
+}
+
+.sureasship-entry-cell input[aria-invalid="true"] {
+    border-color: #b32d2e;
+}
+
+.sureasship-entry-error {
+    color: #b32d2e;
+    margin: 6px 0 0;
+}
+
+.sureasship-save-facts-label {
+    display: block;
+    margin: 8px 0;
+}
+
+.sureasship-update-prices {
+    margin-top: 8px !important;
+}
+
+/* Empty until it speaks, and never display:none: a screen reader must already know it. */
+.sureasship-dialog-status {
+    margin: 0;
+}
+
+.sureasship-dialog-status:not(:empty) {
+    margin-bottom: 12px;
+}
+
 /* "For this shipment": insurance and signature for this booking, above the services. */
 .sureasship-for-shipment {
     border: 0;

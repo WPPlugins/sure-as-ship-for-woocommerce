@@ -64,4 +64,5 @@ $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 // Queued background bookings.
 if (function_exists('as_unschedule_all_actions')) {
     as_unschedule_all_actions('sureasship_auto_book_order');
+    as_unschedule_all_actions('sureasship_catalog_send_products');
 }

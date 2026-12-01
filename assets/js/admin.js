@@ -64,6 +64,13 @@
         currentOrderId: null,
         currentOriginId: null,
         lastFocus: null,
+        // The Book dialog's fields: the products asked for, the parcels as Sure As Ship packed
+        // them, and what the prices on show were asked with ('' before any).
+        factItems: [],
+        packedParcels: [],
+        pricedWith: '',
+        packedKey: '',
+        quoteSeq: 0,
 
         init: function () {
             this.bindEvents();
@@ -95,6 +102,19 @@
             $(document).on('keydown', this.handleModalKeydown.bind(this));
             $(document).on('change', 'input[name="sureasship_rate"]', this.selectRate.bind(this));
             $(document).on('click', '.sureasship-confirm-booking', this.confirmBooking.bind(this));
+            // How this order ships: weights and sizes typed for products, or the parcels.
+            $(document).on('change', 'input[name="sureasship_ships_as"]', this.changeShipsAs.bind(this));
+            $(document).on('click', '.sureasship-add-parcel', this.addParcel.bind(this));
+            $(document).on('click', '.sureasship-remove-parcel', this.removeParcel.bind(this));
+            $(document).on('click', '.sureasship-update-prices', this.updatePrices.bind(this, false));
+            // Enter in a field asks for the prices; it never books (WCAG 3.3.4).
+            $(document).on('keydown', '.sureasship-ships-as input[type="number"]', function (e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    SureAsShip.updatePrices(false);
+                }
+            });
+            $(document).on('input', '.sureasship-ships-as input[type="number"]', this.showUpdateButton.bind(this));
             // "For this shipment": a changed box re-quotes, so the prices shown include it.
             $(document).on('change', '#sureasship-quote-modal .sureasship-insure, #sureasship-quote-modal .sureasship-signature', this.changeForShipment.bind(this));
 
@@ -518,6 +538,11 @@
                         }
                         SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
                         $button.closest('.sureasship-meta-box').removeClass('sureasship-loading');
+                        // A product lost its weight or size since the page loaded: ask for it.
+                        if (response.data && response.data.code === 'product_details_missing') {
+                            SureAsShip.openDialog($button);
+                            return;
+                        }
                         showBookingError(response);
                     })
                     .fail(function () {
@@ -597,64 +622,78 @@
 
         getQuote: function (e) {
             e.preventDefault();
+            this.openDialog($(e.currentTarget));
+        },
 
+        /**
+         * Open the Book dialog for the button's order and ask for its prices, or for what they need.
+         */
+        openDialog: function ($button) {
             var self = this;
-            var $button = $(e.currentTarget);
-            var orderId = $button.data('order-id');
             var label = $button.text();
 
-            self.currentOrderId = orderId;
+            self.currentOrderId = $button.data('order-id');
             self.selectedRate = null;
             // The store's insurance and signature until the merchant changes a box.
             self.forShipment = {};
             self.currentOriginId = $('#sureasship_origin_id').val() || '';
             self.lastFocus = $button;
+            self.factItems = [];
+            self.packedParcels = [];
+            self.pricedWith = '';
+            self.packedKey = '';
 
             var $modal = $('#sureasship-quote-modal');
             $modal.removeClass('sureasship-hidden');
-            $modal.find('.sureasship-loading-state').removeClass('sureasship-hidden');
-            $modal.find('.sureasship-quote-result, .sureasship-error-state').addClass('sureasship-hidden');
-            $modal.find('.sureasship-confirm-booking').prop('disabled', true);
+            $modal.find('.sureasship-facts-list, .sureasship-typed-parcels-list').empty();
+            $modal.find('input[name="sureasship_ships_as"][value="products"]').prop('checked', true);
+            $modal.find('.sureasship-save-facts').prop('checked', true);
+            $modal.find('.sureasship-facts, .sureasship-typed-parcels, .sureasship-update-prices').addClass('sureasship-hidden');
             $modal.find('.sureasship-modal-close').trigger('focus');
 
             self.setBusy($button, t('getting_quote', 'Getting rates...'));
-
-            self.post('sureasship_get_quote', $.extend({ order_id: orderId, origin_id: self.currentOriginId }, self.forShipment))
-                .done(function (response) {
-                    if (response.success) {
-                        self.displayQuoteResult(response.data);
-                    } else {
-                        self.displayQuoteError(errorMessage(response));
-                    }
-                })
-                .fail(function () {
-                    self.displayQuoteError(t('error'));
-                })
-                .always(function () {
-                    SureAsShip.clearBusy($button, label);
-                });
+            self.reloadQuote('', { facts: [], parcels: [] }).always(function () {
+                SureAsShip.clearBusy($button, label);
+            });
         },
 
         /**
-         * Fetch the order's prices again into the open dialog and select keepKey.
+         * Fetch the order's prices into the open dialog, with what is typed (entered; else what
+         * the prices on show were asked with), and select keepKey.
          */
-        reloadQuote: function (keepKey) {
+        reloadQuote: function (keepKey, entered) {
             var self = this;
             var $modal = $('#sureasship-quote-modal');
+            var asked = entered || JSON.parse(self.pricedWith || '{"facts":[],"parcels":[]}');
+            var seq = ++self.quoteSeq;
             self.selectedRate = null;
+            self.dialogError('');
+            $modal.find('.sureasship-dialog-status').text('');
             $modal.find('.sureasship-confirm-booking').prop('disabled', true);
             $modal.find('.sureasship-loading-state').removeClass('sureasship-hidden');
             $modal.find('.sureasship-quote-result, .sureasship-error-state').addClass('sureasship-hidden');
-            self.post('sureasship_get_quote', $.extend({ order_id: self.currentOrderId, origin_id: self.currentOriginId || '' }, self.forShipment || {}))
+            return self.post('sureasship_get_quote', $.extend({
+                order_id: self.currentOrderId,
+                origin_id: self.currentOriginId || '',
+                item_facts: JSON.stringify(asked.facts),
+                parcels: JSON.stringify(asked.parcels)
+            }, self.forShipment || {}))
                 .done(function (response) {
+                    if (seq !== self.quoteSeq) {
+                        return; // the dialog was closed or asked again
+                    }
                     if (response.success) {
-                        self.displayQuoteResult($.extend({}, response.data, { selected_key: keepKey }));
+                        self.pricedWith = response.data.needs_facts ? '' : JSON.stringify(asked);
+                        self.packedKey = response.data.packed_key || '';
+                        self.displayQuoteResult($.extend({}, response.data, keepKey ? { selected_key: keepKey, kept: true } : {}), asked);
                     } else {
-                        self.displayQuoteError(errorMessage(response));
+                        self.displayQuoteError(errorMessage(response), response && response.data, asked);
                     }
                 })
                 .fail(function () {
-                    self.displayQuoteError(t('error'));
+                    if (seq === self.quoteSeq) {
+                        self.displayQuoteError(t('error'), null, asked);
+                    }
                 });
         },
 
@@ -666,11 +705,230 @@
             var $modal = $('#sureasship-quote-modal');
             // Focus comes back to the box that changed, not the services, once the prices are in.
             this.refocus = $(e.currentTarget).hasClass('sureasship-insure') ? '.sureasship-insure' : '.sureasship-signature';
-            this.forShipment = {
-                insure: $modal.find('.sureasship-insure').is(':checked') ? '1' : '0',
-                signature: $modal.find('.sureasship-signature').is(':checked') ? '1' : '0'
-            };
+            var forShipment = { signature: $modal.find('.sureasship-signature').is(':checked') ? '1' : '0' };
+            // Off because the parcels were typed, not because the merchant chose so: not sent as a choice.
+            if (!$modal.find('.sureasship-insure').prop('disabled')) {
+                forShipment.insure = $modal.find('.sureasship-insure').is(':checked') ? '1' : '0';
+            } else if (this.forShipment && this.forShipment.insure) {
+                forShipment.insure = this.forShipment.insure;
+            }
+            this.forShipment = forShipment;
             this.reloadQuote(this.selectedRate ? this.selectedRate.key : '');
+        },
+
+        // ==================
+        // Book dialog: weights, sizes and parcels typed for this booking
+        // ==================
+
+        typesParcels: function () {
+            return $('input[name="sureasship_ships_as"]:checked').val() === 'parcels';
+        },
+
+        /** The number fields now in use: the products' or the parcels'. */
+        entryInputs: function () {
+            return $('#sureasship-quote-modal').find(this.typesParcels() ? '.sureasship-typed-parcels-list' : '.sureasship-facts-list').find('input[type="number"]');
+        },
+
+        /**
+         * One row of number fields: [{name, what, label}]. Every text goes in with .text() or .attr().
+         */
+        entryRow: function (id, fields, values) {
+            var $row = $('<div class="sureasship-entry-row"></div>');
+            fields.forEach(function (field) {
+                var fieldId = id + '-' + field.name;
+                var $input = $('<input type="number" inputmode="decimal" step="any" min="0">')
+                    .attr('id', fieldId).attr('data-name', field.name).attr('data-what', field.what || field.name)
+                    .val(values && values[field.name] !== undefined ? values[field.name] : '');
+                $('<div class="sureasship-entry-cell"></div>')
+                    .append($('<label></label>').attr('for', fieldId).text(field.label), $input)
+                    .appendTo($row);
+            });
+            return $row;
+        },
+
+        entrySet: function (legend, $row, id) {
+            return $('<fieldset class="sureasship-entry"></fieldset>').append(
+                $('<legend></legend>').text(legend),
+                $row,
+                $('<p class="sureasship-entry-error sureasship-hidden"></p>').attr('id', id + '-error')
+            );
+        },
+
+        /**
+         * The products' fields. The same products keep theirs as typed; should the order answer
+         * others (a weight added meanwhile), what was typed for the rest is kept.
+         */
+        drawFacts: function (items) {
+            var self = this;
+            var $modal = $('#sureasship-quote-modal');
+            var $list = $modal.find('.sureasship-facts-list');
+            var same = JSON.stringify(items) === JSON.stringify(self.factItems) && $list.children().length === items.length;
+            self.factItems = items;
+            if (!same) {
+                var typed = {};
+                $list.children().each(function () {
+                    var key = String($(this).data('key'));
+                    typed[key] = {};
+                    $(this).find('input').each(function () {
+                        typed[key][$(this).attr('data-name')] = $(this).val();
+                    });
+                });
+                $list.empty();
+                items.forEach(function (item, i) {
+                    var id = 'sureasship-fact-' + i;
+                    var $set = self.entrySet(item.name, self.entryRow(id, item.fields, typed[item.key]), id).attr('data-key', item.key).data('key', item.key);
+                    var described = ['sureasship-facts-help'];
+                    if (item.note) {
+                        $('<p class="description"></p>').attr('id', id + '-note').text(item.note).insertAfter($set.find('.sureasship-entry-row'));
+                        described.push(id + '-note');
+                    }
+                    $set.attr('aria-describedby', described.join(' ')).appendTo($list);
+                });
+            }
+            $modal.find('.sureasship-save-facts-label').toggleClass('sureasship-hidden', !items.some(function (item) { return item.can_save; }));
+            self.showEntry();
+        },
+
+        /** Show the fields of the way chosen, and the button while there is something to price. */
+        showEntry: function () {
+            var $modal = $('#sureasship-quote-modal');
+            var parcels = this.typesParcels();
+            $modal.find('.sureasship-facts').toggleClass('sureasship-hidden', parcels || !this.factItems.length);
+            $modal.find('.sureasship-typed-parcels').toggleClass('sureasship-hidden', !parcels);
+            this.showUpdateButton();
+        },
+
+        showUpdateButton: function () {
+            var show = this.typesParcels() || this.factItems.length > 0 || this.entryChanged();
+            $('.sureasship-update-prices').toggleClass('sureasship-hidden', !show)
+                .text(this.pricedWith ? t('update_prices', 'Update prices') : t('get_prices', 'Get prices'));
+        },
+
+        changeShipsAs: function () {
+            var $list = $('#sureasship-quote-modal .sureasship-typed-parcels-list');
+            if (this.typesParcels() && !$list.children().length) {
+                // Start from the parcels as packed, when they are known; else one blank parcel.
+                var start = this.packedParcels.length ? this.packedParcels : [{}];
+                start.forEach(this.appendParcel.bind(this));
+            }
+            this.showEntry();
+            if (this.typesParcels()) {
+                $list.find('input').first().trigger('focus');
+            }
+        },
+
+        appendParcel: function (values) {
+            var $list = $('#sureasship-quote-modal .sureasship-typed-parcels-list');
+            var self = this;
+            self.parcelId = (self.parcelId || 0) + 1;
+            var id = 'sureasship-parcel-' + self.parcelId;
+            self.entrySet('', self.entryRow(id, i18n.parcel_fields || [], values || {}), id)
+                .append($('<button type="button" class="button-link sureasship-remove-parcel"></button>'))
+                .appendTo($list);
+            self.numberParcels();
+        },
+
+        numberParcels: function () {
+            var $sets = $('#sureasship-quote-modal .sureasship-typed-parcels-list').children();
+            $sets.each(function (i) {
+                $(this).find('legend').text(format(t('parcel_number', 'Parcel %d'), i + 1));
+                $(this).find('.sureasship-remove-parcel').text(format(t('remove_parcel', 'Remove parcel %d'), i + 1)).toggleClass('sureasship-hidden', $sets.length < 2);
+            });
+            $('.sureasship-add-parcel').prop('disabled', $sets.length >= (parseInt(i18n.max_parcels, 10) || 20));
+        },
+
+        addParcel: function (e) {
+            e.preventDefault();
+            this.appendParcel({});
+            $('#sureasship-quote-modal .sureasship-typed-parcels-list').children().last().find('input').first().trigger('focus');
+        },
+
+        removeParcel: function (e) {
+            e.preventDefault();
+            var $set = $(e.currentTarget).closest('.sureasship-entry');
+            var number = $set.index() + 1;
+            $set.remove();
+            this.numberParcels();
+            var left = $('#sureasship-quote-modal .sureasship-typed-parcels-list').children().length;
+            $('#sureasship-quote-modal .sureasship-dialog-status').text(format(left === 1 ? t('parcel_removed_one') : t('parcel_removed'), number, left));
+            $('.sureasship-add-parcel').trigger('focus');
+        },
+
+        /** What is typed, as it is sent: the products' weights and sizes, or the parcels. */
+        readEntry: function () {
+            var rows = [];
+            var parcels = this.typesParcels();
+            $('#sureasship-quote-modal').find(parcels ? '.sureasship-typed-parcels-list' : '.sureasship-facts-list').children().each(function () {
+                var row = parcels ? {} : { key: String($(this).data('key')) };
+                var typed = false;
+                $(this).find('input[type="number"]').each(function () {
+                    // A number field holding text that is no number reads as empty: sent as such, refused as such.
+                    var value = this.validity && this.validity.badInput ? 'x' : String($(this).val() || '').trim();
+                    row[$(this).attr('data-name')] = value;
+                    typed = typed || value !== '';
+                });
+                if (parcels || typed) {
+                    rows.push(row);
+                }
+            });
+            return parcels ? { facts: [], parcels: rows } : { facts: rows, parcels: [] };
+        },
+
+        entryChanged: function () {
+            return this.pricedWith !== '' && JSON.stringify(this.readEntry()) !== this.pricedWith;
+        },
+
+        /**
+         * The prices again, with what is typed. fromBook: Book was chosen with a field changed
+         * since the prices on show, so the new ones are shown and nothing is booked.
+         */
+        updatePrices: function (fromBook) {
+            this.refocus = null;
+            this.announce = fromBook === true ? 'book' : 'update';
+            // Said by name if it is no longer offered.
+            this.keptName = this.selectedRate ? this.selectedRate.courier_name + ' ' + this.selectedRate.service_name : '';
+            this.reloadQuote(this.selectedRate ? this.selectedRate.key : '', this.readEntry());
+        },
+
+        /** Say an error over the services, keeping the fields on show. */
+        dialogError: function (message) {
+            var $modal = $('#sureasship-quote-modal');
+            var $error = $modal.find('.sureasship-dialog-error').empty();
+            if (message) {
+                $('<div class="notice notice-error inline"></div>').append($('<p></p>').text(message)).appendTo($error);
+            }
+            $modal.find('.sureasship-entry-error').addClass('sureasship-hidden').text('');
+            $modal.find('.sureasship-ships-as input[type="number"]').removeAttr('aria-invalid');
+            $modal.find('.sureasship-ships-as input[type="number"]').removeAttr('aria-describedby');
+        },
+
+        /**
+         * Say what is wrong at the field it is about, and go there. False when it names none.
+         * item_facts: {item, field: weight|size}; parcels: parcels.N.weight (checked here) or
+         * parcels.N.weight_lb (Sure As Ship's own).
+         */
+        fieldError: function (data, message) {
+            var $set = $();
+            var what = '';
+            if (data && data.code === 'item_facts') {
+                $set = $('.sureasship-facts-list').children().filter(function () { return String($(this).data('key')) === String(data.item); });
+                what = data.field;
+            } else if (data && /^parcels(\.\d+)?/.test(data.field || '')) {
+                var parts = String(data.field).split('.');
+                $set = $('.sureasship-typed-parcels-list').children().eq(parts.length > 1 ? parseInt(parts[1], 10) : 0);
+                what = (parts[2] || '').replace(/_(lb|in)$/, '');
+            }
+            if (!$set.length) {
+                return false;
+            }
+            var $inputs = $set.find('input[type="number"]');
+            var $about = what ? $inputs.filter(function () { return $(this).attr('data-what') === what; }) : $inputs;
+            $about = $about.length ? $about : $inputs;
+            var $error = $set.find('.sureasship-entry-error').text(message).removeClass('sureasship-hidden');
+            $about.attr('aria-invalid', 'true').attr('aria-describedby', $error.attr('id'));
+            var $blank = $about.filter(function () { return String($(this).val() || '') === ''; });
+            ($blank.length ? $blank : $about).first().trigger('focus');
+            return true;
         },
 
         /**
@@ -686,7 +944,8 @@
             }
             $group.removeClass('sureasship-hidden');
             $modal.find('.sureasship-insure-label').toggleClass('sureasship-hidden', !info.insure_offered);
-            $modal.find('.sureasship-insure').prop('checked', !!info.insure_checked);
+            // Several typed parcels can't be insured: the box is off, and the reason is below.
+            $modal.find('.sureasship-insure').prop('checked', !!info.insure_checked).prop('disabled', !!info.insure_blocked);
             $modal.find('.sureasship-insure-text').text(info.insure_text || '');
             $modal.find('.sureasship-signature').prop('checked', !!info.signature_checked);
             var $refusals = $modal.find('.sureasship-insurance-refusals').empty();
@@ -696,13 +955,21 @@
             $refusals.toggleClass('sureasship-hidden', !(info.refusals || []).length);
         },
 
-        displayQuoteResult: function (data) {
+        displayQuoteResult: function (data, asked) {
             var $modal = $('#sureasship-quote-modal');
             var $ratesList = $modal.find('.sureasship-rates').empty();
+            var announce = this.announce;
+            this.announce = null;
             this.displayForShipment(data.for_this_shipment);
 
             $modal.find('.sureasship-loading-state').addClass('sureasship-hidden');
             $modal.find('.sureasship-quote-result').removeClass('sureasship-hidden');
+            // Kept to start from when the merchant corrects the parcels.
+            if (data.parcel_values && !(asked && asked.parcels.length)) {
+                this.packedParcels = data.parcel_values;
+            }
+            this.drawFacts(data.items_to_fill || []);
+            $modal.find('.sureasship-rates-list').toggleClass('sureasship-hidden', !!data.needs_facts);
             $modal.find('.sureasship-package-summary').text(data.package_summary || '');
 
             // The parcels as Sure As Ship packed them for the quote, one line each.
@@ -722,6 +989,14 @@
             });
             $packing.toggleClass('sureasship-hidden', !packingWarnings.length);
             $modal.find('.sureasship-rates-list').attr('aria-describedby', packingWarnings.length ? 'sureasship-packing-warnings' : null);
+
+            // Something is still unknown: no prices, so go to the first field.
+            if (data.needs_facts) {
+                $modal.find('.sureasship-dialog-status').text(data.needs_text || '');
+                var $empty = this.entryInputs().filter(function () { return String($(this).val() || '') === ''; });
+                ($empty.length ? $empty : this.entryInputs()).first().trigger('focus');
+                return;
+            }
 
             if (!data.rates || !data.rates.length) {
                 $('<p class="sureasship-no-rates"></p>').text(t('no_rates')).appendTo($ratesList);
@@ -774,11 +1049,42 @@
                 $modal.find(this.refocus).trigger('focus');
                 this.refocus = null;
             }
+            // Asked for by Get prices, or by Book with a field changed since: say how many services
+            // there are and the new price, or that the one picked is no longer offered.
+            if (announce) {
+                var rate = this.selectedRate;
+                var said = [t('prices_updated'), format(data.rates.length === 1 ? t('services_one') : t('services'), data.rates.length)];
+                if (rate) {
+                    said.push(format(t('selected_price', '%1$s is %2$s.'), rate.courier_name + ' ' + rate.service_name, rate.price_text));
+                } else if (data.kept && this.keptName) {
+                    said.push(format(t('service_gone'), this.keptName));
+                }
+                if (announce === 'book') {
+                    said.push(t('nothing_booked'));
+                }
+                $modal.find('.sureasship-dialog-status').text(said.join(' '));
+            }
         },
 
-        displayQuoteError: function (message) {
+        displayQuoteError: function (message, data, asked) {
             var $modal = $('#sureasship-quote-modal');
             $modal.find('.sureasship-loading-state').addClass('sureasship-hidden');
+            this.announce = null;
+            // Something was typed, or the parcels can still be (the packing was too large, or no
+            // carrier took it): keep the fields on show, with the error at the one it names.
+            var offersParcels = !!data && (data.code === 'parcels_too_large' || data.code === 'no_rates');
+            if ((asked && (asked.facts.length || asked.parcels.length)) || offersParcels) {
+                this.pricedWith = '';
+                $modal.find('.sureasship-quote-result').removeClass('sureasship-hidden');
+                $modal.find('.sureasship-rates').empty();
+                $modal.find('.sureasship-rates-list').addClass('sureasship-hidden');
+                this.showEntry();
+                if (!this.fieldError(data, message)) {
+                    this.dialogError(message);
+                    $modal.find('input[name="sureasship_ships_as"]:checked').trigger('focus');
+                }
+                return;
+            }
             $modal.find('.sureasship-error-state').removeClass('sureasship-hidden');
             $modal.find('.sureasship-error-message').text(message);
         },
@@ -799,9 +1105,16 @@
                 return;
             }
 
+            // Never booked on prices from before a field changed: the new ones first.
+            if (this.entryChanged()) {
+                this.updatePrices(true);
+                return;
+            }
+
             var self = this;
             var $button = $(e.currentTarget);
             var $content = $('#sureasship-quote-modal .sureasship-modal-content');
+            var asked = JSON.parse(self.pricedWith || '{"facts":[],"parcels":[]}');
 
             self.setBusy($button, t('booking', 'Booking shipment...'));
             $content.addClass('sureasship-loading');
@@ -817,7 +1130,12 @@
                 rate_source: booked.rate_source || '',
                 // Never charged above the price shown here (the API answers PRICE_CHANGED).
                 expected_price_cents: typeof booked.price_cents === 'number' ? String(booked.price_cents) : '',
-                origin_id: self.currentOriginId || ''
+                origin_id: self.currentOriginId || '',
+                // What these prices were asked with, and whether to keep it with the products.
+                item_facts: JSON.stringify(asked.facts),
+                parcels: JSON.stringify(asked.parcels),
+                packed_key: self.packedKey,
+                save_facts: asked.facts.length && $('.sureasship-save-facts').is(':checked') && !$('.sureasship-save-facts-label').hasClass('sureasship-hidden') ? '1' : '0'
             }, self.forShipment || {})))
                 .done(function (response) {
                     if (response.success) {
@@ -828,9 +1146,12 @@
                     SureAsShip.clearBusy($button, t('book_shipment', 'Book Shipment'));
                     $content.removeClass('sureasship-loading');
                     showBookingError(response);
+                    self.fieldError(response.data, errorMessage(response));
                     // The price went up and nothing was booked: show today's prices, on the
                     // same service, so Book accepts the new price.
-                    if (response.data && response.data.code === 'PRICE_CHANGED') {
+                    // Or a product's weight or size went missing or changed meanwhile: ask for it, or
+                    // show the prices for it.
+                    if (response.data && (['PRICE_CHANGED', 'product_details_missing', 'facts_changed'].indexOf(response.data.code) !== -1)) {
                         self.reloadQuote(booked.key);
                     }
                 })
@@ -843,6 +1164,11 @@
 
         closeModal: function () {
             $('#sureasship-quote-modal').addClass('sureasship-hidden');
+            // The dialog sits in the order's own form: a half-typed number left in it would stop
+            // the order from being saved, on a field nobody can see.
+            $('#sureasship-quote-modal').find('.sureasship-facts-list, .sureasship-typed-parcels-list').empty();
+            this.factItems = [];
+            this.quoteSeq++;
             this.selectedRate = null;
             this.currentOrderId = null;
             this.currentOriginId = null;

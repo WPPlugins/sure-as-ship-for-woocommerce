@@ -35,6 +35,10 @@ class SureAsShip_Catalog_Export {
     /** Products per request: the most the endpoint takes. */
     public const PAGE_SIZE = 200;
 
+    /** Products to send again in the background, and the job that sends them (queue_products). */
+    public const QUEUE_OPTION = 'sureasship_catalog_queue';
+    public const PRODUCT_HOOK = 'sureasship_catalog_send_products';
+
     /** At most this many products are listed on the settings page; all are checked again. */
     private const LIST_LIMIT = 100;
 
@@ -46,6 +50,7 @@ class SureAsShip_Catalog_Export {
 
     public function __construct() {
         add_action('wp_ajax_sureasship_export_products', [$this, 'ajax_export']);
+        add_action(self::PRODUCT_HOOK, [$this, 'run_queued']);
     }
 
     /**
@@ -364,6 +369,63 @@ class SureAsShip_Catalog_Export {
 
     private static function save(array $state): void {
         update_option(self::OPTION, $state, false);
+    }
+
+    /**
+     * Products whose weight or size was saved from the Book dialog: send those again in the
+     * background, so Sure As Ship's catalogue does not stay behind until the next Send all
+     * (Jeff, 2026-11-30). Only on a store that has sent its products before: one that never did
+     * has no copy there to keep up.
+     *
+     * @param list<int> $ids
+     */
+    public static function queue_products(array $ids): void {
+        if ($ids === [] || empty(self::state()['started_at']) || !function_exists('as_enqueue_async_action') || !function_exists('as_next_scheduled_action')) {
+            return;
+        }
+        $queue = array_values(array_unique(array_merge(array_map('intval', (array) get_option(self::QUEUE_OPTION, [])), array_map('intval', $ids))));
+        update_option(self::QUEUE_OPTION, $queue, false);
+        if (!as_next_scheduled_action(self::PRODUCT_HOOK, [], 'sureasship')) {
+            as_enqueue_async_action(self::PRODUCT_HOOK, [], 'sureasship');
+        }
+    }
+
+    /**
+     * The background send: up to 200 queued products, without the store's packing (that goes
+     * with a send the merchant asks for). Not sent when Sure As Ship does not answer: kept for
+     * the next save or Send all.
+     */
+    public function run_queued(): void {
+        $queue = array_values(array_unique(array_filter(array_map('intval', (array) get_option(self::QUEUE_OPTION, [])))));
+        $api = SureAsShip()->api;
+        if ($queue === [] || !$api instanceof SureAsShip_API || !$api->is_configured()) {
+            delete_option(self::QUEUE_OPTION);
+            return;
+        }
+        $entries = [];
+        $batch = array_slice($queue, 0, self::PAGE_SIZE);
+        foreach ($batch as $id) {
+            $product = wc_get_product($id);
+            if (self::exportable($product)) {
+                $entries[] = self::entry($api, $product);
+            }
+        }
+        if ($entries !== []) {
+            $response = $api->export_customs_products($entries);
+            if (is_wp_error($response)) {
+                return;
+            }
+            self::save(self::merge(self::state(), $entries, $response));
+        }
+        $rest = array_slice($queue, self::PAGE_SIZE);
+        if ($rest === []) {
+            delete_option(self::QUEUE_OPTION);
+            return;
+        }
+        update_option(self::QUEUE_OPTION, $rest, false);
+        if (function_exists('as_enqueue_async_action')) {
+            as_enqueue_async_action(self::PRODUCT_HOOK, [], 'sureasship');
+        }
     }
 
     /** @return array{ok: int, gaps: int, error: int, waiting: int, recorded: int} */

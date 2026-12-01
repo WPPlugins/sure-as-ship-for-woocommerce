@@ -434,7 +434,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     'box_packing' => __('Pack into my boxes', 'sure-as-ship-for-woocommerce'),
                 ],
                 'description' => implode(' ', [
-                    __('No box, one parcel: every item goes in one parcel, sized as the items stacked (the longest length, the widest width, the heights added up) and weighing what the items weigh. No box size or box weight is added.', 'sure-as-ship-for-woocommerce'),
+                    __('No box, one parcel: every item goes in one parcel, sized as the items stacked (the longest length, the widest width, the heights added up) and weighing what the items weigh. No box size or box weight is added. A stack over 48 inches or 150 pounds ships as more than one parcel, whole items only. Items stack on the height typed, so type the shortest side as the height.', 'sure-as-ship-for-woocommerce'),
                     __('No box, each item its own parcel: each item ships at its own size and weight. Use this if your products ship in their own boxes.', 'sure-as-ship-for-woocommerce'),
                     __('Pack into my boxes: items go into the smallest of your ticked boxes below that they fit. Each parcel is that box\'s size and weighs the items plus the box\'s empty weight. An item that fits none of your ticked boxes ships at its own size, and you are warned.', 'sure-as-ship-for-woocommerce'),
                 ]),
@@ -450,7 +450,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 'title' => __('Default Weight (lb)', 'sure-as-ship-for-woocommerce'),
                 'type' => 'decimal',
                 'default' => '0.5',
-                'description' => __('Used for products with no weight, in pounds, when checkout quotes them at it (below). Automatic booking does not book an order with such a product: it would buy a label for a guessed parcel.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('What checkout prices a product at when it has no weight, in pounds, if you choose that below. It can be too low or too high. No order is booked at it: automatic booking skips an order with such a product, and the Book dialog asks for the weight.', 'sure-as-ship-for-woocommerce'),
                 'desc_tip' => true,
             ],
             // 2.0.30 (Relaxacare run-through, 2026-11-28): a $3,499.99 chair with no weight was
@@ -464,7 +464,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                     'hide' => __('Don’t show Sure As Ship rates. Your fallback rate shows, if it’s on.', 'sure-as-ship-for-woocommerce'),
                     'default_weight' => __('Quote it at the Default Weight.', 'sure-as-ship-for-woocommerce'),
                 ],
-                'description' => __('Quoted at the Default Weight, a heavy product with no weight is priced as a light parcel, and the shopper pays too little for shipping. A product that ships in its own boxes is never affected.', 'sure-as-ship-for-woocommerce'),
+                'description' => __('At the Default Weight, a heavier product is priced too low and a lighter one too high. A product that ships in its own boxes is never affected.', 'sure-as-ship-for-woocommerce'),
             ],
             'default_dimensions' => [
                 'title' => __('Default Dimensions (in)', 'sure-as-ship-for-woocommerce'),
@@ -472,8 +472,21 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                 // Same 12x8x6 in fallback as the Shopify connector, so an unconfigured
                 // product quotes the same box on both surfaces.
                 'default' => '12x8x6',
-                'description' => __('Length x width x height in inches, used for products missing any dimension. Automatic booking does not book an order with such a product. Example: 12x8x6', 'sure-as-ship-for-woocommerce'),
+                'description' => __('Length x width x height in inches: what checkout prices a product at when it is missing any of them, if you choose that below. It can be too low or too high. No order is booked at it: automatic booking skips an order with such a product, and the Book dialog asks for the size. Example: 12x8x6', 'sure-as-ship-for-woocommerce'),
                 'desc_tip' => true,
+            ],
+            // 2.0.31 (Jeff, 2026-11-30): the same choice for a missing size, as the Shopify app's
+            // no_size_rates. Every store, new or not, keeps quoting the Default Dimensions: most
+            // stores have few sizes, and hiding would leave them no Sure As Ship rates at all.
+            'no_size_rates' => [
+                'title' => __('When a product in the cart has no size', 'sure-as-ship-for-woocommerce'),
+                'type' => 'select',
+                'default' => 'default_size',
+                'options' => [
+                    'default_size' => __('Quote it at the Default Dimensions.', 'sure-as-ship-for-woocommerce'),
+                    'hide' => __('Don’t show Sure As Ship rates. Your fallback rate shows, if it’s on.', 'sure-as-ship-for-woocommerce'),
+                ],
+                'description' => __('At the Default Dimensions, a larger product is priced too low and a smaller one too high. A product that ships in its own boxes is never affected.', 'sure-as-ship-for-woocommerce'),
             ],
             'booking_settings' => [
                 'title' => __('Booking Settings', 'sure-as-ship-for-woocommerce'),
@@ -3010,11 +3023,20 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         // A product with no weight would be quoted as a Default Weight parcel: unless the
         // merchant chose that, no Sure As Ship rate, and the fallback shows if it is on
         // (2.0.30, as the Shopify app's "When a product in the cart has no weight").
-        $no_weight = $this->products_with_no_weight($package);
+        $no_weight = $this->products_missing('weight', $package);
         if ($no_weight !== [] && self::no_weight_rates_choice() === 'hide') {
             $this->log_warning('rates.no_weight', sprintf('No Sure As Ship rates: no weight on %s.', implode(', ', $no_weight)));
             $this->add_fallback_rate($from_country, $dest_country);
             return;
+        }
+        // And with no size, when the merchant chose that (2.0.31).
+        if (self::no_size_rates_choice() === 'hide') {
+            $no_size = $this->products_missing('size', $package);
+            if ($no_size !== []) {
+                $this->log_warning('rates.no_size', sprintf('No Sure As Ship rates: no size on %s.', implode(', ', $no_size)));
+                $this->add_fallback_rate($from_country, $dest_country);
+                return;
+            }
         }
 
         $cache_key = $this->get_cache_key($package);
@@ -3111,17 +3133,24 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
         return is_array($settings) && ($settings['no_weight_rates'] ?? 'hide') === 'default_weight' ? 'default_weight' : 'hide';
     }
 
+    /** "When a product in the cart has no size": 'hide' or 'default_size'. */
+    public static function no_size_rates_choice(): string {
+        $settings = get_option('woocommerce_sureasship_settings', []);
+        return is_array($settings) && ($settings['no_size_rates'] ?? 'default_size') === 'hide' ? 'hide' : 'default_size';
+    }
+
     /**
-     * The cart's products that ship with no weight (SureAsShip_API::missing_facts, so a product
-     * in its own boxes is never one), by name. A missing size still takes the Default Dimensions.
+     * The cart's products that ship with no weight, or no size (SureAsShip_API::missing_facts, so
+     * a product in its own boxes is never one), by name.
      *
+     * @param string $fact 'weight' or 'size'
      * @return list<string>
      */
-    private function products_with_no_weight(array $package): array {
+    private function products_missing(string $fact, array $package): array {
         $names = [];
         foreach ((array) ($package['contents'] ?? []) as $item) {
             $product = is_array($item) ? ($item['data'] ?? null) : null;
-            if ($product instanceof WC_Product && $product->needs_shipping() && SureAsShip_API::missing_facts($product)['weight']) {
+            if ($product instanceof WC_Product && $product->needs_shipping() && SureAsShip_API::missing_facts($product)[$fact]) {
                 $names[] = $product->get_name();
             }
         }

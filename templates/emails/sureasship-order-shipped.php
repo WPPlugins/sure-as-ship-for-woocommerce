@@ -7,14 +7,15 @@
  * Settings > Emails > Order shipped (Sure As Ship), with no template change.
  *
  * @package SureAsShip
- * @version 2.0.22
+ * @version 2.0.32
  *
  * @var WC_Order $order
  * @var string   $email_heading
  * @var string   $message          The merchant's message, placeholders filled in.
  * @var string   $carrier
- * @var string   $tracking_number
- * @var string   $tracking_url     The carrier's tracking page, or ''.
+ * @var string   $tracking_number  Every parcel's number: "A", or "A and B".
+ * @var string   $tracking_url     The carrier's tracking page for the first, or ''.
+ * @var array    $parcels          Each parcel's number, url and label ("Parcel 1 of 2").
  * @var string   $additional_content
  * @var bool     $sent_to_admin
  * @var bool     $plain_text
@@ -38,7 +39,19 @@ if ($order->get_billing_first_name() !== '') {
 
 <?php echo wp_kses_post(wpautop(wptexturize($message))); ?>
 
-<?php if ($tracking_url !== '') : ?>
+<?php if ($tracking_url !== '' && count($parcels) > 1) : ?>
+<p>
+<?php
+/* translators: %s: carrier name, e.g. Canada Post */
+printf(esc_html__('Track your parcels with %s:', 'sure-as-ship-for-woocommerce'), esc_html($carrier));
+?>
+</p>
+<ul>
+<?php foreach ($parcels as $parcel) : ?>
+<li><?php echo wp_kses_post(SureAsShip_Parcel_Tracking::html($parcel)); ?></li>
+<?php endforeach; ?>
+</ul>
+<?php elseif ($tracking_url !== '') : ?>
 <p><a href="<?php echo esc_url($tracking_url); ?>">
 <?php
 /* translators: %s: carrier name, e.g. Canada Post */

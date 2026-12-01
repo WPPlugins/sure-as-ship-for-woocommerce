@@ -170,6 +170,7 @@ final class SureAsShip_WooCommerce {
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-box-packer.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-api.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-item-facts.php';
+        require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-parcel-tracking.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-shipping-method.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-order-handler.php';
         require_once SUREASSHIP_PLUGIN_DIR . 'includes/class-sureasship-catalog-export.php';
@@ -742,7 +743,7 @@ final class SureAsShip_WooCommerce {
                 continue;
             }
             $kept[$order_id] = $time;
-            $tracking = implode(', ', array_filter(array_map(static fn($s) => (string) ($s['tracking_number'] ?? ''), $shipments)));
+            $tracking = implode(', ', $handler->tracking_numbers($order));
             $items[] = sprintf(
                 '<li><a href="%s">%s</a>%s</li>',
                 esc_url($order->get_edit_order_url()),
@@ -916,6 +917,25 @@ final class SureAsShip_WooCommerce {
             return;
         }
 
+        // Several parcels: every number, each with its own link.
+        $parcels = (new SureAsShip_Order_Handler($this->api))->tracking_parcels($order);
+        if (count($parcels) > 1) {
+            if ($plain_text) {
+                echo "\n\n" . esc_html__('Tracking Information', 'sure-as-ship-for-woocommerce') . "\n" . esc_html($carrier) . "\n";
+                foreach ($parcels as $parcel) {
+                    echo esc_html(SureAsShip_Parcel_Tracking::text($parcel)) . "\n" . ($parcel['url'] !== '' ? esc_url_raw($parcel['url']) . "\n" : '');
+                }
+                return;
+            }
+            echo '<h2>' . esc_html__('Tracking Information', 'sure-as-ship-for-woocommerce') . '</h2>';
+            echo '<p><strong>' . esc_html($carrier) . ':</strong></p><ul>';
+            foreach ($parcels as $parcel) {
+                echo '<li>' . wp_kses_post(SureAsShip_Parcel_Tracking::html($parcel)) . '</li>';
+            }
+            echo '</ul>';
+            return;
+        }
+
         if ($plain_text) {
             echo "\n\n" . esc_html__('Tracking Information', 'sure-as-ship-for-woocommerce') . "\n";
             echo esc_html($carrier . ': ' . $tracking_number) . "\n";
@@ -951,12 +971,16 @@ final class SureAsShip_WooCommerce {
         if ($tracking_number === '' || SureAsShip_Order_Handler::booked_on_test_key($order)) {
             return;
         }
+        $parcels = (new SureAsShip_Order_Handler($this->api))->tracking_parcels($order);
 
         echo '<h2>' . esc_html__('Shipment Tracking', 'sure-as-ship-for-woocommerce') . '</h2>';
         echo '<table class="woocommerce-table shop_table"><tbody>';
         echo '<tr><th>' . esc_html__('Carrier', 'sure-as-ship-for-woocommerce') . '</th><td>' . esc_html($carrier) . '</td></tr>';
-        echo '<tr><th>' . esc_html__('Tracking Number', 'sure-as-ship-for-woocommerce') . '</th><td>';
-        if ($tracking_url !== '') {
+        echo '<tr><th>' . (count($parcels) > 1 ? esc_html__('Tracking Numbers', 'sure-as-ship-for-woocommerce') : esc_html__('Tracking Number', 'sure-as-ship-for-woocommerce')) . '</th><td>';
+        if (count($parcels) > 1) {
+            // Several parcels: every number, each with its own link.
+            echo wp_kses_post(implode('<br>', array_map(static fn(array $p): string => SureAsShip_Parcel_Tracking::html($p, ' target="_blank" rel="noopener noreferrer"'), $parcels)));
+        } elseif ($tracking_url !== '') {
             echo '<a href="' . esc_url($tracking_url) . '" target="_blank" rel="noopener noreferrer">' . esc_html($tracking_number) . '</a>';
         } else {
             echo esc_html($tracking_number);
@@ -1594,10 +1618,12 @@ final class SureAsShip_WooCommerce {
         $tracking_views = $is_booked && $this->api->is_configured()
             ? array_map([$handler, 'get_tracking_view'], $shipments)
             : [];
-        // A booking is ONE multi-piece shipment (one tracking number + one multi-page
-        // label). Orders booked by 1.7.x and earlier may carry several shipment entries;
+        // A booking is ONE multi-piece shipment (a tracking number per parcel, every label
+        // in one file). Orders booked by 1.7.x and earlier may carry several shipment entries;
         // those render one row each, with their own status.
         $is_legacy_multi = count($shipments) > 1;
+        // Every parcel's number of a shipment of several; each legacy row has its own.
+        $tracking_parcels = $is_booked && !$is_legacy_multi ? $handler->tracking_parcels($order, $tracking_views[0] ?? null) : [];
 
         ?>
         <div class="sureasship-meta-box">
@@ -1639,9 +1665,13 @@ final class SureAsShip_WooCommerce {
                     <?php endif; ?>
 
                     <?php
-                    $breakdown = is_array($rate_data['breakdown'] ?? null) ? $rate_data['breakdown'] : null;
-                    if ($breakdown) {
-                        $this->render_breakdown_toggle($breakdown, ($charged_cents !== '' && $charged_cents !== null) ? (int) $charged_cents : null, $account_currency);
+                    $quote = $handler->quote_with_breakdown($order);
+                    if ($quote !== null) {
+                        $this->render_breakdown_toggle(SureAsShip_Order_Handler::breakdown_rows(
+                            $quote,
+                            ($charged_cents !== '' && $charged_cents !== null) ? (int) $charged_cents : null,
+                            (int) $order->get_meta(SureAsShip_Order_Handler::PICKUP_FEE_META)
+                        ), $account_currency);
                     }
 
                     $primary = $shipments[0];
@@ -1669,7 +1699,14 @@ final class SureAsShip_WooCommerce {
                                     </div>
                                 <?php endif; ?>
                                 <div class="sureasship-tracking-info">
-                                    <?php if (!empty($shipment['tracking_url'])): ?>
+                                    <?php if (count($tracking_parcels) > 1): ?>
+                                        <strong><?php esc_html_e('Tracking numbers:', 'sure-as-ship-for-woocommerce'); ?></strong>
+                                        <ul class="sureasship-tracking-list" role="list">
+                                            <?php foreach ($tracking_parcels as $tracking_parcel): ?>
+                                                <li><?php echo wp_kses_post(SureAsShip_Parcel_Tracking::html($tracking_parcel, ' target="_blank" rel="noopener noreferrer" class="sureasship-tracking-link"')); ?></li>
+                                            <?php endforeach; ?>
+                                        </ul>
+                                    <?php elseif (!empty($shipment['tracking_url'])): ?>
                                         <a href="<?php echo esc_url($shipment['tracking_url']); ?>" target="_blank" rel="noopener noreferrer" class="sureasship-tracking-link"><?php echo esc_html((string) ($shipment['tracking_number'] ?? '')); ?></a>
                                     <?php else: ?>
                                         <span><?php echo esc_html((string) ($shipment['tracking_number'] ?? '')); ?></span>
@@ -1780,9 +1817,9 @@ final class SureAsShip_WooCommerce {
                     </p>
 
                     <?php
-                    $breakdown = is_array($rate_data['breakdown'] ?? null) ? $rate_data['breakdown'] : null;
-                    if ($breakdown) {
-                        $this->render_breakdown_toggle($breakdown, isset($rate_data['price']) ? (int) round((float) $rate_data['price'] * 100) : null, $account_currency);
+                    $quote = $handler->quote_with_breakdown($order);
+                    if ($quote !== null) {
+                        $this->render_breakdown_toggle(SureAsShip_Order_Handler::breakdown_rows($quote, null, 0), $account_currency);
                     }
                     ?>
 
@@ -1895,8 +1932,10 @@ final class SureAsShip_WooCommerce {
 
     /**
      * "View price breakdown" toggle with its hidden table.
+     *
+     * @param list<array{0: string, 1: int, 2: string}> $rows SureAsShip_Order_Handler::breakdown_rows()
      */
-    private function render_breakdown_toggle(array $breakdown, ?int $all_in_cents = null, string $currency = ''): void {
+    private function render_breakdown_toggle(array $rows, string $currency = ''): void {
         ?>
         <div class="sureasship-breakdown-section">
             <button type="button" class="button-link sureasship-toggle-breakdown" aria-expanded="false">
@@ -1904,7 +1943,7 @@ final class SureAsShip_WooCommerce {
                 <span class="dashicons dashicons-arrow-down-alt2" aria-hidden="true"></span>
             </button>
             <div class="sureasship-breakdown-details sureasship-hidden">
-                <?php $this->render_price_breakdown($breakdown, $all_in_cents, $currency); ?>
+                <?php $this->render_price_breakdown($rows, $currency); ?>
             </div>
         </div>
         <?php
@@ -1971,40 +2010,11 @@ final class SureAsShip_WooCommerce {
     /**
      * Render price breakdown table
      *
-     * @param array $breakdown Price breakdown data from API (amounts in cents)
-     * @param int|null $all_in_cents What the shipment costs the merchant in total. The
-     *                               carrier breakdown excludes Sure As Ship's own fees,
-     *                               so any difference is shown as its own line.
+     * @param list<array{0: string, 1: int, 2: string}> $rows SureAsShip_Order_Handler::breakdown_rows()
      * @param string $currency The account's billing currency ('' = last known).
      */
-    private function render_price_breakdown(array $breakdown, ?int $all_in_cents = null, string $currency = ''): void {
-        $rows = [];
-        $total = 0;
-
-        $add = static function (string $label, $cents, string $class = '') use (&$rows, &$total) {
-            $cents = (int) $cents;
-            if ($cents === 0) {
-                return;
-            }
-            $rows[] = [$label, $cents, $class];
-            $total += $cents;
-        };
-
-        $add(__('Base Rate', 'sure-as-ship-for-woocommerce'), $breakdown['base_rate'] ?? 0);
-        $add(__('Fuel Surcharge', 'sure-as-ship-for-woocommerce'), $breakdown['fuel_surcharge'] ?? 0);
-        foreach (['adjustments' => '', 'discounts' => 'discount', 'accessorials' => ''] as $group => $class) {
-            foreach ((array) ($breakdown[$group] ?? []) as $line) {
-                if (is_array($line)) {
-                    $add((string) ($line['name'] ?? ''), $line['amount'] ?? 0, $class);
-                }
-            }
-        }
-        $add(__('GST', 'sure-as-ship-for-woocommerce'), $breakdown['gst'] ?? 0, 'tax');
-        $add(__('PST', 'sure-as-ship-for-woocommerce'), $breakdown['pst'] ?? 0, 'tax');
-        $add(__('HST', 'sure-as-ship-for-woocommerce'), $breakdown['hst'] ?? 0, 'tax');
-        if ($all_in_cents !== null && $all_in_cents > $total) {
-            $add(__('Sure As Ship fees (incl. tax)', 'sure-as-ship-for-woocommerce'), $all_in_cents - $total);
-        }
+    private function render_price_breakdown(array $rows, string $currency = ''): void {
+        $total = array_sum(array_column($rows, 1));
         ?>
         <table class="sureasship-breakdown-table">
             <tbody>
@@ -2410,17 +2420,18 @@ final class SureAsShip_WooCommerce {
                                     <span class="sureasship-return-voided"><?php esc_html_e('Voided', 'sure-as-ship-for-woocommerce'); ?></span>
                                 <?php endif; ?>
                             </div>
-                            <?php if (!empty($return['tracking_number'])): ?>
+                            <?php $return_numbers = SureAsShip_Order_Handler::return_numbers($return); ?>
+                            <?php if ($return_numbers !== []): ?>
                                 <div class="sureasship-return-tracking">
                                     <?php esc_html_e('Tracking:', 'sure-as-ship-for-woocommerce'); ?>
-                                    <?php echo esc_html((string) $return['tracking_number']); ?>
+                                    <?php echo esc_html(SureAsShip_Parcel_Tracking::sentence($return_numbers)); ?>
                                 </div>
                             <?php endif; ?>
                             <?php if ($return_id !== '' && !$is_voided): ?>
                                 <div class="sureasship-return-actions">
                                     <?php if (!empty($return['label_url'])): ?>
                                         <a href="<?php echo esc_url(self::download_url($order_id, 'return_label', $return_id)); ?>" class="button button-small" target="_blank" rel="noopener noreferrer">
-                                            <?php esc_html_e('Label', 'sure-as-ship-for-woocommerce'); ?>
+                                            <?php echo count($return_numbers) > 1 ? esc_html__('Labels', 'sure-as-ship-for-woocommerce') : esc_html__('Label', 'sure-as-ship-for-woocommerce'); ?>
                                         </a>
                                     <?php endif; ?>
                                     <?php if (!empty($return['qr_url'])): ?>
@@ -2564,6 +2575,8 @@ final class SureAsShip_WooCommerce {
             'image/png' => 'png',
             'image/jpeg' => 'jpg',
             'image/gif' => 'gif',
+            // Several parcels' labels that could not be joined in one PDF.
+            'application/zip' => 'zip',
         ];
         if (!isset($extensions[$type])) {
             wp_die(esc_html__('The document is not available yet. Please try again shortly.', 'sure-as-ship-for-woocommerce'), '', ['response' => 502]);
@@ -2573,10 +2586,10 @@ final class SureAsShip_WooCommerce {
 
         nocache_headers();
         header('Content-Type: ' . $type);
-        header('Content-Disposition: inline; filename="' . $filename . '"');
+        header('Content-Disposition: ' . ($type === 'application/zip' ? 'attachment' : 'inline') . '; filename="' . $filename . '"');
         header('Content-Length: ' . strlen($file['body']));
         header('X-Content-Type-Options: nosniff');
-        echo $file['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- binary PDF/image body with a whitelisted content type.
+        echo $file['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- binary PDF/image/ZIP body with a whitelisted content type.
         exit;
     }
 }

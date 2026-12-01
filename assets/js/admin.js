@@ -1027,6 +1027,10 @@
                 if (rate.duty_text) {
                     $('<span class="sureasship-rate-note"></span>').text(rate.duty_text).appendTo($label);
                 }
+                // The Service fee inside the price.
+                if (rate.service_fee_text) {
+                    $('<span class="sureasship-rate-note"></span>').text(rate.service_fee_text).appendTo($label);
+                }
                 // A service that needs the customer's phone number, on an order with none.
                 if (rate.phone_text) {
                     $('<span class="sureasship-rate-note"></span>').text(rate.phone_text).appendTo($label);

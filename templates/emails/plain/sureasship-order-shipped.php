@@ -5,14 +5,15 @@
  * Override it by copying it to yourtheme/woocommerce/emails/plain/sureasship-order-shipped.php.
  *
  * @package SureAsShip
- * @version 2.0.22
+ * @version 2.0.32
  *
  * @var WC_Order $order
  * @var string   $email_heading
  * @var string   $message
  * @var string   $carrier
- * @var string   $tracking_number
- * @var string   $tracking_url
+ * @var string   $tracking_number  Every parcel's number: "A", or "A and B".
+ * @var string   $tracking_url     The carrier's tracking page for the first, or ''.
+ * @var array    $parcels          Each parcel's number, url and label ("Parcel 1 of 2").
  * @var string   $additional_content
  * @var bool     $sent_to_admin
  * @var bool     $plain_text
@@ -34,7 +35,13 @@ if ($order->get_billing_first_name() !== '') {
 
 echo esc_html(wp_strip_all_tags(wptexturize($message))) . "\n\n";
 
-if ($tracking_url !== '') {
+if ($tracking_url !== '' && count($parcels) > 1) {
+    /* translators: %s: carrier name, e.g. Canada Post */
+    echo sprintf(esc_html__('Track your parcels with %s:', 'sure-as-ship-for-woocommerce'), esc_html($carrier)) . "\n\n";
+    foreach ($parcels as $parcel) {
+        echo esc_html(SureAsShip_Parcel_Tracking::text($parcel)) . "\n" . esc_url_raw($parcel['url']) . "\n\n";
+    }
+} elseif ($tracking_url !== '') {
     /* translators: %s: carrier name, e.g. Canada Post */
     echo sprintf(esc_html__('Track your parcel with %s:', 'sure-as-ship-for-woocommerce'), esc_html($carrier)) . "\n";
     echo esc_url_raw($tracking_url) . "\n\n";

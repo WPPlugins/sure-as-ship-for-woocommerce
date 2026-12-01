@@ -98,18 +98,21 @@ class SureAsShip_Order_Handler {
     /**
      * The order note saying whether the Order shipped email went to the customer.
      *
-     * @param string $outcome SureAsShip_Email_Order_Shipped::trigger_for()'s answer, or 'missing'
+     * @param string       $outcome SureAsShip_Email_Order_Shipped::trigger_for()'s answer, or 'missing'
+     * @param list<string> $numbers Every parcel's tracking number
      */
-    public static function shipped_email_note(string $outcome, string $tracking_number): string {
+    public static function shipped_email_note(string $outcome, array $numbers): string {
+        $count = count($numbers);
+        $tracking = SureAsShip_Parcel_Tracking::sentence($numbers);
         return match ($outcome) {
-            /* translators: %s: tracking number */
-            'sent' => sprintf(__('Order shipped email sent to the customer with tracking number %s.', 'sure-as-ship-for-woocommerce'), $tracking_number),
-            /* translators: %s: tracking number */
-            'disabled' => sprintf(__('The customer was not emailed tracking number %s: the "Order shipped (Sure As Ship)" email is turned off under WooCommerce > Settings > Emails.', 'sure-as-ship-for-woocommerce'), $tracking_number),
-            /* translators: %s: tracking number */
-            'no_recipient' => sprintf(__('The customer was not emailed tracking number %s: the order has no billing email address.', 'sure-as-ship-for-woocommerce'), $tracking_number),
-            /* translators: %s: tracking number */
-            default => sprintf(__('The Order shipped email with tracking number %s could not be sent. Check that your site can send email.', 'sure-as-ship-for-woocommerce'), $tracking_number),
+            /* translators: %s: tracking number, or "A and B" */
+            'sent' => sprintf(_n('Order shipped email sent to the customer with tracking number %s.', 'Order shipped email sent to the customer with tracking numbers %s.', $count, 'sure-as-ship-for-woocommerce'), $tracking),
+            /* translators: %s: tracking number, or "A and B" */
+            'disabled' => sprintf(_n('The customer was not emailed tracking number %s: the "Order shipped (Sure As Ship)" email is turned off under WooCommerce > Settings > Emails.', 'The customer was not emailed tracking numbers %s: the "Order shipped (Sure As Ship)" email is turned off under WooCommerce > Settings > Emails.', $count, 'sure-as-ship-for-woocommerce'), $tracking),
+            /* translators: %s: tracking number, or "A and B" */
+            'no_recipient' => sprintf(_n('The customer was not emailed tracking number %s: the order has no billing email address.', 'The customer was not emailed tracking numbers %s: the order has no billing email address.', $count, 'sure-as-ship-for-woocommerce'), $tracking),
+            /* translators: %s: tracking number, or "A and B" */
+            default => sprintf(_n('The Order shipped email with tracking number %s could not be sent. Check that your site can send email.', 'The Order shipped email with tracking numbers %s could not be sent. Check that your site can send email.', $count, 'sure-as-ship-for-woocommerce'), $tracking),
         };
     }
 
@@ -117,6 +120,15 @@ class SureAsShip_Order_Handler {
      * The booking's warnings (booking_warnings()), as shown on the order screen.
      */
     public const BOOKING_WARNINGS_META = '_sureasship_booking_warnings';
+
+    /**
+     * The carrier pickup fee inside the booking's charge, tax included, in cents. Absent when
+     * there was none, and on orders booked before 2.0.32.
+     */
+    public const PICKUP_FEE_META = '_sureasship_pickup_fee_cents';
+
+    /** Whose carrier account the order was booked on ('SAS', 'BYOC' or ''). Absent before 2.0.32. */
+    public const RATE_SOURCE_META = '_sureasship_rate_source';
 
     /**
      * How the booking's charge was paid when account credit paid some or all of it:
@@ -185,6 +197,70 @@ class SureAsShip_Order_Handler {
     }
 
     // ------------------------------------------------------------------
+    // Tracking numbers
+    // ------------------------------------------------------------------
+
+    /** How many parcels the order's shipment has. */
+    private function package_count(WC_Order $order): int {
+        $shipments = $this->get_shipments($order);
+        return count($shipments) > 1 ? count($shipments) : max(1, (int) ($shipments[0]['package_count'] ?? 1));
+    }
+
+    /**
+     * Every parcel's tracking number, the shipment's own first (SureAsShip_Parcel_Tracking).
+     *
+     * An order booked before 2.0.32 stored the first number alone. With several parcels, the
+     * rest are read once from the shipment and kept on the order; after a read that failed,
+     * not again for an hour, so an outage never holds up the customer's order page.
+     *
+     * @param array|null $view get_tracking_view()'s answer for the shipment, when already read
+     * @return list<string> Empty when there is no number
+     */
+    public function tracking_numbers(WC_Order $order, ?array $view = null): array {
+        $stored = SureAsShip_Parcel_Tracking::clean($order->get_meta(SureAsShip_Parcel_Tracking::META));
+        if ($stored !== []) {
+            return $stored;
+        }
+
+        $own = trim((string) $order->get_meta('_sureasship_tracking_number'));
+        $shipments = $this->get_shipments($order);
+        if (count($shipments) > 1) {
+            // Booked by 1.7 or earlier: a shipment per package, whose numbers are joined in $own.
+            $each = SureAsShip_Parcel_Tracking::clean(array_column($shipments, 'tracking_number'));
+            return $each !== [] ? $each : SureAsShip_Parcel_Tracking::clean([$own]);
+        }
+
+        $shipment = $shipments[0] ?? [];
+        if ($own === '' || $this->package_count($order) < 2 || !self::is_trackable($shipment)) {
+            return SureAsShip_Parcel_Tracking::clean([$own]);
+        }
+
+        $asked = 'sureasship_numbers_asked_' . md5((string) $shipment['shipment_id']);
+        if ($view === null && $this->api->is_configured() && !get_transient($asked)) {
+            set_transient($asked, 1, HOUR_IN_SECONDS);
+            $view = $this->get_tracking_view($shipment);
+        }
+        $numbers = SureAsShip_Parcel_Tracking::clean($view['numbers'] ?? []);
+        if ($numbers === []) {
+            return [$own];
+        }
+        $order->update_meta_data(SureAsShip_Parcel_Tracking::META, $numbers);
+        $order->save_meta_data();
+        return $numbers;
+    }
+
+    /**
+     * The order's tracking numbers, each with the carrier's page and which parcel it is.
+     *
+     * @param array|null $view get_tracking_view()'s answer for the shipment, when already read
+     * @return list<array{number: string, url: string, label: string}>
+     */
+    public function tracking_parcels(WC_Order $order, ?array $view = null): array {
+        $carrier = (string) $order->get_meta('_sureasship_carrier_code') ?: (string) $order->get_meta('_sureasship_carrier_name');
+        return SureAsShip_Parcel_Tracking::parcels($this->tracking_numbers($order, $view), $carrier, $this->package_count($order));
+    }
+
+    // ------------------------------------------------------------------
     // Tracking status
     // ------------------------------------------------------------------
 
@@ -216,12 +292,15 @@ class SureAsShip_Order_Handler {
      * (customs_documents_note) and any CUSMA claim the invoice made (cusma_claim.message),
      * both in the hub's words; '' when there is nothing to say.
      *
-     * @return array{key: string, label: string, tracked: bool, events: array<int, array{description: string, location: string, timestamp: string}>, error: string, customs_note: string, cusma_message: string}
+     * And every parcel's tracking number (tracking_numbers), null when the answer had none.
+     *
+     * @return array{key: string, label: string, tracked: bool, events: array<int, array{description: string, location: string, timestamp: string}>, error: string, customs_note: string, cusma_message: string, numbers: list<string>|null}
      */
     public function get_tracking_view(array $shipment): array {
         $cache_key = $this->tracking_cache_key($shipment);
         $cached = get_transient($cache_key);
-        if (is_array($cached) && isset($cached['key'], $cached['label'])) {
+        // A view kept by a version before 2.0.32 has no numbers, so it is read again.
+        if (is_array($cached) && isset($cached['key'], $cached['label']) && array_key_exists('numbers', $cached)) {
             return $cached;
         }
 
@@ -261,6 +340,7 @@ class SureAsShip_Order_Handler {
             // The refresh answer carries tracking only: the invoice note and CUSMA claim stay as last read.
             $view['customs_note'] = (string) $previous['customs_note'];
             $view['cusma_message'] = (string) ($previous['cusma_message'] ?? '');
+            $view['numbers'] = $previous['numbers'] ?? null;
             set_transient($this->tracking_cache_key($shipment), $view, self::TRACKING_CACHE_SECONDS);
         } else {
             delete_transient($this->tracking_cache_key($shipment));
@@ -315,6 +395,7 @@ class SureAsShip_Order_Handler {
             'error' => '',
             'customs_note' => trim((string) ($body['customs_documents_note'] ?? '')),
             'cusma_message' => trim((string) ($cusma['message'] ?? '')),
+            'numbers' => is_array($body['tracking_numbers'] ?? null) ? SureAsShip_Parcel_Tracking::clean($body['tracking_numbers']) : null,
         ];
     }
 
@@ -335,6 +416,7 @@ class SureAsShip_Order_Handler {
             'error' => $as_is !== '' ? $as_is : sprintf(__('Tracking could not be loaded: %s', 'sure-as-ship-for-woocommerce'), $error->get_error_message()),
             'customs_note' => '',
             'cusma_message' => '',
+            'numbers' => null,
         ];
     }
 
@@ -364,6 +446,84 @@ class SureAsShip_Order_Handler {
             }
         }
         return null;
+    }
+
+    /**
+     * The checkout quote whose breakdown the order screen shows, or null: none kept, or the
+     * order was booked with another service, on another account or in another currency than
+     * the customer's, so its lines are not this charge's.
+     */
+    public function quote_with_breakdown(WC_Order $order): ?array {
+        $rate = $this->get_order_rate_data($order);
+        if ($rate === null || !is_array($rate['breakdown'] ?? null) || $rate['breakdown'] === []) {
+            return null;
+        }
+        if ($this->get_shipments($order) === []) {
+            return $rate;
+        }
+        $carrier = strtolower((string) $order->get_meta('_sureasship_carrier_code'));
+        $service = (string) $order->get_meta('_sureasship_service_code');
+        $source = (string) $order->get_meta(self::RATE_SOURCE_META);
+        $currency = strtoupper((string) $order->get_meta('_sureasship_charged_currency'));
+        $quoted_source = SureAsShip_API::rate_source($rate);
+        $quoted_currency = strtoupper((string) ($rate['currency'] ?? ''));
+        $same = ($carrier === '' || $carrier === strtolower((string) ($rate['courier_code'] ?? '')))
+            && ($service === '' || $service === (string) ($rate['service_code'] ?? ''))
+            && ($source === '' || $quoted_source === '' || $source === $quoted_source)
+            && ($currency === '' || $quoted_currency === '' || $currency === $quoted_currency);
+        return $same ? $rate : null;
+    }
+
+    /**
+     * What a price is made of, line by line, in cents: the quote's carrier lines and tax, the
+     * prepaid duty and the carrier's customs charge by their own names (never as our fees),
+     * and what is left of the quote as Sure As Ship fees. Once booked, also the carrier pickup
+     * fee (never in a quote) and any change from the quote, so the lines add up to the charge.
+     *
+     * @param array    $rate          The checkout quote (quote_with_breakdown)
+     * @param int|null $charged_cents What was charged, once booked
+     * @param int      $pickup_cents  The carrier pickup fee inside that charge
+     * @return list<array{0: string, 1: int, 2: string}> Label, cents and CSS class
+     */
+    public static function breakdown_rows(array $rate, ?int $charged_cents, int $pickup_cents): array {
+        $breakdown = is_array($rate['breakdown'] ?? null) ? $rate['breakdown'] : [];
+        $rows = [];
+        $total = 0;
+        $add = static function (string $label, int $cents, string $class = '') use (&$rows, &$total): void {
+            if ($cents !== 0) {
+                $rows[] = [$label, $cents, $class];
+                $total += $cents;
+            }
+        };
+
+        $add(__('Base Rate', 'sure-as-ship-for-woocommerce'), (int) ($breakdown['base_rate'] ?? 0));
+        $add(__('Fuel Surcharge', 'sure-as-ship-for-woocommerce'), (int) ($breakdown['fuel_surcharge'] ?? 0));
+        foreach (['adjustments' => '', 'discounts' => 'discount', 'accessorials' => ''] as $group => $class) {
+            foreach ((array) ($breakdown[$group] ?? []) as $line) {
+                if (is_array($line)) {
+                    $add((string) ($line['name'] ?? ''), (int) ($line['amount'] ?? 0), $class);
+                }
+            }
+        }
+        $add(__('GST', 'sure-as-ship-for-woocommerce'), (int) ($breakdown['gst'] ?? 0), 'tax');
+        $add(__('PST', 'sure-as-ship-for-woocommerce'), (int) ($breakdown['pst'] ?? 0), 'tax');
+        $add(__('HST', 'sure-as-ship-for-woocommerce'), (int) ($breakdown['hst'] ?? 0), 'tax');
+
+        $duty_cents = max(0, (int) round((float) ($rate['duty'] ?? 0) * 100));
+        $brokerage_cents = min($duty_cents, max(0, (int) (is_array($rate['duty_breakdown'] ?? null) ? ($rate['duty_breakdown']['brokerage_cents'] ?? 0) : 0)));
+        $add(SureAsShip_Shipping_Method::duty_line_name($rate), $duty_cents - $brokerage_cents);
+        $brokerage_label = trim((string) ($rate['brokerage_label'] ?? ''));
+        $add($brokerage_label !== '' ? $brokerage_label : __('Customs brokerage', 'sure-as-ship-for-woocommerce'), $brokerage_cents);
+
+        $quoted_cents = isset($rate['price']) ? (int) round((float) $rate['price'] * 100) : ($charged_cents !== null ? $charged_cents - $pickup_cents : $total);
+        if ($quoted_cents > $total) {
+            $add(__('Sure As Ship fees (incl. tax)', 'sure-as-ship-for-woocommerce'), $quoted_cents - $total);
+        }
+        if ($charged_cents !== null) {
+            $add(__('Carrier pickup fee (incl. tax)', 'sure-as-ship-for-woocommerce'), $pickup_cents);
+            $add(__('Change since the checkout quote', 'sure-as-ship-for-woocommerce'), $charged_cents - $total);
+        }
+        return $rows;
     }
 
     // ------------------------------------------------------------------
@@ -554,6 +714,22 @@ class SureAsShip_Order_Handler {
         }
         /* translators: 1 and 2: an amount and its name. Example: "Includes $33.65 US duties & taxes and $34.19 UPS customs brokerage" */
         return sprintf(__('Includes %1$s and %2$s', 'sure-as-ship-for-woocommerce'), $duty_text, $brokerage_text);
+    }
+
+    /**
+     * The Book dialog's words for the Service fee inside a rate's price (hub 2026-12-01, the
+     * Shopify app's dialog says the same; the order screen's breakdown lists it by itself).
+     * '' when there is none, or from an API that does not say.
+     *
+     * @param array  $rate     One rate as POST /rates answers it
+     * @param string $currency The currency of its price
+     */
+    public static function service_fee_text(array $rate, string $currency): string {
+        $cents = is_numeric($rate['service_fee_cents'] ?? null) ? (int) $rate['service_fee_cents'] : 0;
+        return $cents > 0
+            /* translators: %s: an amount. Example: "Includes $11.10 service fee" */
+            ? sprintf(__('Includes %s service fee', 'sure-as-ship-for-woocommerce'), SureAsShip_API::format_money_text($cents, $currency))
+            : '';
     }
 
     /**
@@ -863,9 +1039,9 @@ class SureAsShip_Order_Handler {
         if ($shipments === []) {
             return;
         }
-        $tracking = implode(', ', array_filter(array_map(static fn($s) => (string) ($s['tracking_number'] ?? ''), $shipments)));
+        $tracking = implode(', ', $this->tracking_numbers($order));
         $order->add_order_note(sprintf(
-            /* translators: %s: the label's tracking number, or "no tracking number yet" */
+            /* translators: %s: the label's tracking number or numbers, or "no tracking number yet" */
             __('This order was cancelled after Sure As Ship booked its shipping label (%s). The label is still active: nothing has been voided. If the parcel hasn’t been handed to the carrier, choose Void in the Sure As Ship box on this order to cancel the label. If it has already shipped, there is nothing to do here.', 'sure-as-ship-for-woocommerce'),
             $tracking !== '' ? $tracking : __('no tracking number yet', 'sure-as-ship-for-woocommerce')
         ));
@@ -1593,9 +1769,9 @@ class SureAsShip_Order_Handler {
      * Book the whole order as ONE multi-piece shipment and record it on the order.
      *
      * The customer is quoted a single multi-piece shipment at checkout, so all
-     * packages book in a single create() call and are charged once. The carrier
-     * returns one tracking number + one (multi-page) label for the shipment; the
-     * per-piece dimensions are kept only for display.
+     * packages book in a single create() call and are charged once. The shipment has
+     * one tracking number and one label per parcel (SureAsShip_Parcel_Tracking; the API
+     * joins the labels in one file); the per-piece dimensions are kept only for display.
      *
      * @return array|WP_Error
      */
@@ -1655,7 +1831,11 @@ class SureAsShip_Order_Handler {
             ];
         }
         $package_count = max(1, count($packed));
-        $tracking_url = $this->get_tracking_url((string) ($rate_data['courier_code'] ?? $carrier_name), $tracking_number);
+        $carrier_key = (string) ($rate_data['courier_code'] ?? $carrier_name);
+        $tracking_url = SureAsShip_Parcel_Tracking::link($carrier_key, $tracking_number);
+        // Every parcel's number; what is known of them when the answer did not say them all.
+        $booked_numbers = SureAsShip_Parcel_Tracking::from_booking($response);
+        $numbers = $booked_numbers ?? SureAsShip_Parcel_Tracking::clean([$tracking_number]);
 
         $shipments = [[
             'shipment_id'     => $shipment_id,
@@ -1674,11 +1854,17 @@ class SureAsShip_Order_Handler {
         $order->update_meta_data('_sureasship_carrier_code', $rate_data['courier_code'] ?? '');
         $order->update_meta_data('_sureasship_service_name', $service_name);
         $order->update_meta_data('_sureasship_service_code', $rate_data['service_code'] ?? '');
+        $order->update_meta_data(self::RATE_SOURCE_META, SureAsShip_API::rate_source($rate_data));
         $order->update_meta_data('_sureasship_booked_at', wc_format_datetime(new WC_DateTime()));
         $order->update_meta_data('_sureasship_package_count', (string) $package_count);
         $order->update_meta_data('_sureasship_shipment_id', $shipment_id);
         $order->update_meta_data('_sureasship_tracking_number', $tracking_number);
         $order->update_meta_data('_sureasship_tracking_url', $tracking_url);
+        if ($booked_numbers !== null && $booked_numbers !== []) {
+            $order->update_meta_data(SureAsShip_Parcel_Tracking::META, $booked_numbers);
+        } else {
+            $order->delete_meta_data(SureAsShip_Parcel_Tracking::META);
+        }
         // Booked on a test key: a sandbox label whose number tracks nothing, so the shopper
         // is never sent it (hub R4-G100-1: the Shopify app emailed one to a real shopper).
         $test_key = $this->api->is_test_key();
@@ -1705,6 +1891,12 @@ class SureAsShip_Order_Handler {
             } else {
                 $order->delete_meta_data('_sureasship_charged_tax_cents');
             }
+        }
+        $pickup_fee_cents = max(0, (int) ($response['pickup_fee_cents'] ?? 0)) + max(0, (int) ($response['pickup_fee_tax_cents'] ?? 0));
+        if ($pickup_fee_cents > 0) {
+            $order->update_meta_data(self::PICKUP_FEE_META, (string) $pickup_fee_cents);
+        } else {
+            $order->delete_meta_data(self::PICKUP_FEE_META);
         }
         $credit_payment = self::credit_payment_from_response($response);
         if ($credit_payment !== null) {
@@ -1739,7 +1931,7 @@ class SureAsShip_Order_Handler {
 
         $order->add_order_note(
             sprintf(
-                /* translators: 1: package count, 2: carrier, 3: service, 4: tracking number */
+                /* translators: 1: package count, 2: carrier, 3: service, 4: tracking number, or "A and B" */
                 _n(
                     'Shipment booked via Sure As Ship (%1$d package). Carrier: %2$s, Service: %3$s, Tracking: %4$s',
                     'Shipment booked via Sure As Ship (%1$d packages in one shipment). Carrier: %2$s, Service: %3$s, Tracking: %4$s',
@@ -1749,7 +1941,7 @@ class SureAsShip_Order_Handler {
                 $package_count,
                 $carrier_name,
                 $service_name,
-                $tracking_number !== '' ? $tracking_number : '-'
+                $numbers !== [] ? SureAsShip_Parcel_Tracking::sentence($numbers) : '-'
             )
         );
 
@@ -1767,7 +1959,7 @@ class SureAsShip_Order_Handler {
             && ($quoted_currency === '' || $quoted_currency === $charged_currency)
             && (int) $response['price_cents'] > $quoted_cents + 1) {
             $charged_cents = (int) $response['price_cents'];
-            $pickup_cents = (int) ($response['pickup_fee_cents'] ?? 0) + (int) ($response['pickup_fee_tax_cents'] ?? 0);
+            $pickup_cents = $pickup_fee_cents;
             if ($pickup_cents > 0 && $charged_cents - $pickup_cents <= $quoted_cents + 1) {
                 $note = sprintf(
                     /* translators: 1: amount charged, 2: carrier pickup fee including tax, 3: carrier name, 4: amount quoted at checkout */
@@ -1808,15 +2000,22 @@ class SureAsShip_Order_Handler {
         // The customer's tracking email is the "Order shipped" email (2.0.22; before, a
         // customer note), switched on or off under WooCommerce > Settings > Emails. The
         // order notes say whether it went, so a merchant never has to guess.
-        if ($tracking_number !== '') {
+        if ($numbers !== []) {
             $shipped_email = SureAsShip_WooCommerce::shipped_email();
             if ($test_key) {
                 if ($shipped_email !== null && $shipped_email->is_enabled()) {
-                    $order->add_order_note(__('Booked with a test API key, so the customer was not sent this sandbox tracking number. It tracks nothing. Book with your live key to ship this order.', 'sure-as-ship-for-woocommerce'));
+                    $order->add_order_note(_n(
+                        'Booked with a test API key, so the customer was not sent this sandbox tracking number. It tracks nothing. Book with your live key to ship this order.',
+                        'Booked with a test API key, so the customer was not sent these sandbox tracking numbers. They track nothing. Book with your live key to ship this order.',
+                        count($numbers),
+                        'sure-as-ship-for-woocommerce'
+                    ));
                 }
             } else {
-                $outcome = $shipped_email !== null ? $shipped_email->trigger_for($order, $tracking_url) : 'missing';
-                $order->add_order_note(self::shipped_email_note($outcome, $tracking_number));
+                $outcome = $shipped_email !== null
+                    ? $shipped_email->trigger_for($order, $tracking_url, SureAsShip_Parcel_Tracking::parcels($numbers, $carrier_key, $package_count))
+                    : 'missing';
+                $order->add_order_note(self::shipped_email_note($outcome, $numbers));
             }
         }
 
@@ -2084,7 +2283,7 @@ class SureAsShip_Order_Handler {
 
             if (empty($remaining)) {
                 self::clear_cancelled_label($order);
-                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_tax_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META, self::TEST_KEY_META] as $key) {
+                foreach (['_sureasship_shipments', '_sureasship_shipment_id', '_sureasship_tracking_number', SureAsShip_Parcel_Tracking::META, '_sureasship_label_url', '_sureasship_tracking_url', '_sureasship_booked_at', '_sureasship_package_count', '_sureasship_charged_cents', '_sureasship_charged_tax_cents', '_sureasship_charged_currency', '_sureasship_customs_docs', '_sureasship_international', self::PICKUP_WINDOW_META, self::BOOKING_WARNINGS_META, self::CREDIT_PAYMENT_META, self::TEST_KEY_META, self::PICKUP_FEE_META, self::RATE_SOURCE_META] as $key) {
                     $order->delete_meta_data($key);
                 }
             } else {
@@ -2408,6 +2607,7 @@ class SureAsShip_Order_Handler {
                 'duty_status' => (string) ($rate['duty_status'] ?? ''),
                 // What duty is inside the price, or that none could be estimated.
                 'duty_text' => self::duty_text((array) $rate, $currency),
+                'service_fee_text' => self::service_fee_text((array) $rate, $currency),
                 'transit_days' => isset($rate['transit_days']) && is_numeric($rate['transit_days']) ? (int) $rate['transit_days'] : null,
             ];
         }
@@ -2600,10 +2800,10 @@ class SureAsShip_Order_Handler {
         $this->store_return($order, $shipment_id, 'label', $return_data);
 
         $order->add_order_note(sprintf(
-            /* translators: 1: RMA number, 2: tracking number */
+            /* translators: 1: RMA number, 2: tracking number, or "A and B" */
             __('Return label created via Sure As Ship. RMA: %1$s, Tracking: %2$s', 'sure-as-ship-for-woocommerce'),
             $return_data['rma_number'] ?? '-',
-            $return_data['tracking_number'] ?? '-'
+            SureAsShip_Parcel_Tracking::sentence(self::return_numbers($return_data)) ?: '-'
         ));
 
         return $return_data;
@@ -2748,6 +2948,17 @@ class SureAsShip_Order_Handler {
     }
 
     /**
+     * A return's tracking numbers, its own first: a return of several parcels has one each.
+     * The API's list, else the one number it always sent (a return made before 2.0.32 too).
+     *
+     * @param array $return The API's return, or the order's record of one
+     * @return list<string>
+     */
+    public static function return_numbers(array $return): array {
+        return SureAsShip_Parcel_Tracking::clean($return['tracking_numbers'] ?? []) ?: SureAsShip_Parcel_Tracking::clean([$return['tracking_number'] ?? '']);
+    }
+
+    /**
      * Record a created return on the order.
      */
     private function store_return(WC_Order $order, string $shipment_id, string $type, array $return_data): void {
@@ -2759,6 +2970,7 @@ class SureAsShip_Order_Handler {
             'type' => (string) ($return_data['type'] ?? $type),
             'rma_number' => (string) ($return_data['rma_number'] ?? ''),
             'tracking_number' => (string) ($return_data['tracking_number'] ?? ''),
+            'tracking_numbers' => self::return_numbers($return_data),
             // Presence flags only: documents are fetched through the download proxy.
             'label_url' => !empty($return_data['label_url']) ? 'yes' : '',
             'qr_url' => !empty($return_data['qr_url']) ? 'yes' : '',
@@ -2776,28 +2988,6 @@ class SureAsShip_Order_Handler {
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
-
-    /**
-     * Public tracking page for a carrier.
-     *
-     * @param string $carrier Carrier code or display name.
-     */
-    private function get_tracking_url(string $carrier, string $tracking_number): string {
-        if ($tracking_number === '') {
-            return '';
-        }
-        $number = rawurlencode($tracking_number);
-
-        $urls = [
-            'canadapost' => 'https://www.canadapost-postescanada.ca/track-reperage/en#/search?searchFor=' . $number,
-            'ups' => 'https://www.ups.com/track?tracknum=' . $number,
-            'fedex' => 'https://www.fedex.com/fedextrack/?trknbr=' . $number,
-            'purolator' => 'https://www.purolator.com/en/shipping/tracker?pin=' . $number,
-        ];
-
-        $key = str_replace(' ', '', strtolower($carrier));
-        return $urls[$key] ?? '';
-    }
 
     /**
      * Get display name for a carrier code

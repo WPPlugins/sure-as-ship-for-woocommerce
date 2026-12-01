@@ -3608,6 +3608,7 @@ class SureAsShip_Shipping_Method extends WC_Shipping_Method {
                         'duty_status' => $rate['duty_status'] ?? '',
                         'duty_label' => $rate['duty_label'] ?? '',
                         'duty_breakdown' => $rate['duty_breakdown'] ?? null,
+                        'brokerage_label' => $rate['brokerage_label'] ?? '',
                         // The duty line add_duty_fees adds for this option, in the base
                         // currency, and the shipping cost it was split from (before any
                         // currency switcher converted it).

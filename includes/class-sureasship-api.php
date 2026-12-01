@@ -900,6 +900,8 @@ class SureAsShip_API {
                 // carrier's brokerage), or null: none included, an older API, or parts that
                 // do not add up to duty_cents. Checkout keeps the brokerage with shipping.
                 'duty_breakdown' => self::duty_breakdown($rate),
+                // The invoice's words for the carrier's customs charge inside the duty, or ''.
+                'brokerage_label' => is_string($rate['brokerage_label'] ?? null) ? trim($rate['brokerage_label']) : '',
                 // Billing currency of the account. Older API versions omit it; the
                 // shipping method treats a missing currency as "unknown", not CAD.
                 'currency' => isset($rate['currency']) ? strtoupper((string) $rate['currency']) : '',

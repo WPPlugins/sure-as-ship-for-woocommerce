@@ -4,7 +4,7 @@ Tags: shipping, shipping rates, canada post, shipping labels, canada
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 2.0.31
+Stable tag: 2.0.32
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,7 +88,7 @@ Yes. Set "Handling Time (business days)" to the business days you need to pack a
 
 = Can I change the tracking email? =
 
-Yes. When a shipment is booked, the customer gets the "Order shipped (Sure As Ship)" email. Under WooCommerce > Settings > Emails you can switch it off or change its subject, heading and message, with placeholders such as {carrier} and {tracking_number}. To change its layout, copy templates/emails/sureasship-order-shipped.php from the plugin to woocommerce/emails/ in your theme. The tracking number is also added to the Completed order email unless you untick "Tracking in Order Emails".
+Yes. When a shipment is booked, the customer gets the "Order shipped (Sure As Ship)" email. Under WooCommerce > Settings > Emails you can switch it off or change its subject, heading and message, with placeholders such as {carrier} and {tracking_number}. For a shipment of several parcels, {tracking_number} is every parcel's number, and the email lists each with its own link. To change its layout, copy templates/emails/sureasship-order-shipped.php from the plugin to woocommerce/emails/ in your theme. The tracking number is also added to the Completed order email unless you untick "Tracking in Order Emails".
 
 = Does it work with the block checkout? =
 
@@ -138,6 +138,15 @@ Install this plugin and activate it. It switches the old copy off automatically,
 4. Shipping to the United States, with prepaid US duties and taxes.
 
 == Changelog ==
+
+= 2.0.32 =
+* New: A shipment of several parcels shows every parcel's tracking number, each with its own link, in the Order shipped email, the Completed order email, the customer's order page, the order notes and the order screen. Only the first was shown before, and Canada Post tracks each parcel by its own number
+* New: An order with several parcels that was booked before this version shows every number too
+* New: A return of several parcels shows every tracking number
+* New: The Book dialog says the service fee in a price, when there is one
+* Fix: Labels that can't be joined in one PDF download as a ZIP. The plugin said the document was not available yet
+* Fix: The order screen's price breakdown shows prepaid duty, the carrier's customs charge and a carrier pickup fee on their own lines, and any change since the checkout quote. All were counted as Sure As Ship fees
+* Fix: An order booked with another service than the customer chose no longer shows the first service's price breakdown
 
 = 2.0.31 =
 * New: The Book dialog asks for the weight and size of any product that has none, in your store's units, and shows prices only once they are known. Nothing is booked at the Default Weight or Default Dimensions any more. Leave the box ticked and what you enter is saved on the product when you book, only where it was blank, for people who may edit products
@@ -381,6 +390,9 @@ Install this plugin and activate it. It switches the old copy off automatically,
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.0.32 =
+A shipment of several parcels shows every parcel's tracking number to you and your customer, not only the first, and the Book dialog says any service fee in a price.
 
 = 2.0.31 =
 Nothing is booked on a guessed parcel: the Book dialog asks for a product's missing weight and size, or takes the parcels you packed.

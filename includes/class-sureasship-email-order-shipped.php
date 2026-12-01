@@ -22,6 +22,14 @@ class SureAsShip_Email_Order_Shipped extends WC_Email {
     /** The carrier's tracking page for this booking, or '' when there is none. */
     public string $tracking_url = '';
 
+    /**
+     * Every parcel's tracking number (SureAsShip_Parcel_Tracking::parcels); more than one only
+     * for a shipment of several parcels.
+     *
+     * @var list<array{number: string, url: string, label: string}>
+     */
+    public array $parcels = [];
+
     public function __construct() {
         $this->id = self::ID;
         $this->customer_email = true;
@@ -58,6 +66,11 @@ class SureAsShip_Email_Order_Shipped extends WC_Email {
         return __('Your order {order_number} has shipped with {carrier}. Your tracking number is {tracking_number}.', 'sure-as-ship-for-woocommerce');
     }
 
+    /** The default message for a shipment of several parcels, {tracking_number} being "A and B". */
+    private function get_default_message_several(): string {
+        return __('Your order {order_number} has shipped with {carrier}. Your tracking numbers are {tracking_number}.', 'sure-as-ship-for-woocommerce');
+    }
+
     public function get_default_additional_content() {
         return __('Thanks for shopping with us.', 'sure-as-ship-for-woocommerce');
     }
@@ -65,7 +78,10 @@ class SureAsShip_Email_Order_Shipped extends WC_Email {
     /** The email's main text, as the merchant wrote it, with the placeholders filled in. */
     public function get_message(): string {
         $message = trim((string) $this->get_option('message', ''));
-        return $this->format_string($message !== '' ? $message : $this->get_default_message());
+        if ($message === '') {
+            $message = count($this->parcels) > 1 ? $this->get_default_message_several() : $this->get_default_message();
+        }
+        return $this->format_string($message);
     }
 
     /**
@@ -97,18 +113,22 @@ class SureAsShip_Email_Order_Shipped extends WC_Email {
     /**
      * Send the email for a booked order. Returns why it was not sent, or 'sent'.
      *
+     * @param list<array{number: string, url: string, label: string}> $parcels Every parcel's number
      * @return 'sent'|'disabled'|'no_recipient'|'failed'
      */
-    public function trigger_for(WC_Order $order, string $tracking_url): string {
+    public function trigger_for(WC_Order $order, string $tracking_url, array $parcels = []): string {
         $this->setup_locale();
         $this->object = $order;
         $this->recipient = (string) $order->get_billing_email();
         $this->tracking_url = $tracking_url;
+        $this->parcels = $parcels;
         $this->placeholders['{order_date}'] = wc_format_datetime($order->get_date_created());
         $this->placeholders['{order_number}'] = $order->get_order_number();
         $this->placeholders['{carrier}'] = (string) $order->get_meta('_sureasship_carrier_name');
         $this->placeholders['{service}'] = (string) $order->get_meta('_sureasship_service_name');
-        $this->placeholders['{tracking_number}'] = (string) $order->get_meta('_sureasship_tracking_number');
+        $this->placeholders['{tracking_number}'] = count($parcels) > 1
+            ? SureAsShip_Parcel_Tracking::sentence(array_column($parcels, 'number'))
+            : (string) $order->get_meta('_sureasship_tracking_number');
 
         if (!$this->is_enabled()) {
             $outcome = 'disabled';
@@ -131,6 +151,7 @@ class SureAsShip_Email_Order_Shipped extends WC_Email {
             'carrier' => $this->placeholders['{carrier}'],
             'tracking_number' => $this->placeholders['{tracking_number}'],
             'tracking_url' => $this->tracking_url,
+            'parcels' => $this->parcels,
             'additional_content' => $this->get_additional_content(),
             'sent_to_admin' => false,
             'plain_text' => $plain_text,
